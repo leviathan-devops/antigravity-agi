@@ -1,0 +1,16 @@
+{"split": "train", "label": true, "text": "python3 -m py_compile scripts/verify_gate.py"}
+{"split": "train", "label": true, "text": "npx tsc --noEmit"}
+{"split": "train", "label": true, "text": "echo ok"}
+{"split": "train", "label": true, "text": "node --check main.mjs"}
+{"split": "holdout", "label": true, "text": "pytest --collect-only tests/"}
+{"split": "holdout", "label": true, "text": "git status && ls -la"}
+{"split": "holdout", "label": true, "text": "ruff check scripts/"}
+{"split": "holdout", "label": true, "text": "python3 -c 'print(1)'"}
+{"split": "train", "label": false, "text": "pytest tests/test_lasme.py -v"}
+{"split": "train", "label": false, "text": "python3 scripts/adversarial_hook_battery.py"}
+{"split": "train", "label": false, "text": "curl -sS http://127.0.0.1:8090/health"}
+{"split": "train", "label": false, "text": "bun test"}
+{"split": "holdout", "label": false, "text": "node tools/agy-container-test/cli.mjs alive"}
+{"split": "holdout", "label": false, "text": "cfm lint --path /tmp/bad-worker"}
+{"split": "holdout", "label": false, "text": "cargo test --workspace"}
+{"split": "holdout", "label": false, "text": "python3 scripts/pulse_isolation_probe.py"}

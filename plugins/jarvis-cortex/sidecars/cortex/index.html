@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Jarvis Cortex</title>
+  <!--SIDECAR_TOKEN_BRIDGE-->
+  <script src="/preload.js"></script>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="app" class="cortex-shell">
+    <header class="topbar">
+      <div class="topbar-row">
+        <div class="brand">
+          <img src="/assets/logo.svg" alt="" class="brand-logo" width="20" height="20">
+          <span class="brand-title">Jarvis Cortex</span>
+          <span id="health-pill" class="pill pill-muted">connecting…</span>
+          <button id="context-pill" class="ctx-pill ctx-muted" type="button" title="Live Context Window &amp; SnapCompact Telemetry — click to inspect">
+            <span class="ctx-meter"><span id="ctx-meter-fill" class="ctx-meter-fill" style="width:0%"></span></span>
+            <span id="ctx-pill-text">Ctx –</span>
+          </button>
+        </div>
+        <div class="topbar-actions">
+          <label class="search-wrap" title="Filter current view (or search CSAs / KB)">
+            <svg class="icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <circle cx="7" cy="7" r="4.5"></circle>
+              <path d="m10.5 10.5 3.5 3.5"></path>
+            </svg>
+            <input id="global-search" type="search" placeholder="Search cards, CSAs, threads…" autocomplete="off">
+          </label>
+          <button id="btn-clear-spotlight" class="btn btn-ghost hidden" type="button" title="Clear Spotlight">Clear Spotlight</button>
+          <button id="btn-refresh" class="btn btn-ghost" type="button" title="Refresh active view">↻</button>
+        </div>
+      </div>
+
+      <nav class="tabs" role="tablist" aria-label="Jarvis Cortex Views">
+        <button type="button" role="tab" class="tab active" data-tab="threads" aria-selected="true">
+          Threads <span id="count-threads" class="tab-badge">–</span>
+        </button>
+        <button type="button" role="tab" class="tab" data-tab="brain" aria-selected="false">
+          Two-Brain <span id="count-brain" class="tab-badge">–</span>
+        </button>
+        <button type="button" role="tab" class="tab" data-tab="swarm" aria-selected="false">
+          Swarm <span id="count-swarm" class="tab-badge">–</span>
+        </button>
+        <button type="button" role="tab" class="tab" data-tab="rsi" aria-selected="false">
+          RSI &amp; Profile <span id="count-rsi" class="tab-badge">–</span>
+        </button>
+      </nav>
+    </header>
+
+    <div id="subnav-brain" class="subnav hidden">
+      <div class="subnav-pills">
+        <button type="button" class="subpill active" data-subview="au">Ars Umbris Canon <span id="subcount-au" class="mini-count">–</span></button>
+        <button type="button" class="subpill" data-subview="csa">CSAs <span id="subcount-csa" class="mini-count">–</span></button>
+        <button type="button" class="subpill" data-subview="kb">Active KB <span id="subcount-kb" class="mini-count">–</span></button>
+        <button type="button" class="subpill" data-subview="mailbox">Mailbox <span id="subcount-mailbox" class="mini-count">0/5</span></button>
+      </div>
+      <div id="brain-meta" class="brain-meta"></div>
+    </div>
+
+    <div id="toast" class="toast hidden" role="status"></div>
+
+    <div class="workspace">
+      <main id="stage" class="stage">
+        <div class="empty-state">Loading Jarvis Cortex…</div>
+      </main>
+
+      <aside id="inspector" class="inspector hidden" aria-label="Card Inspector">
+        <div class="inspector-head">
+          <div id="inspector-kicker" class="inspector-kicker"></div>
+          <div class="inspector-head-actions">
+            <button id="inspector-close" type="button" class="btn btn-ghost btn-sm" title="Close Inspector">✕</button>
+          </div>
+        </div>
+        <h2 id="inspector-title" class="inspector-title"></h2>
+        <div id="inspector-body" class="inspector-body"></div>
+      </aside>
+    </div>
+  </div>
+  <script>
+    window.addEventListener('error', function (ev) {
+      var st = document.getElementById('stage');
+      var hp = document.getElementById('health-pill');
+      if (hp) { hp.className = 'pill pill-err'; hp.textContent = 'js error'; }
+      if (st && st.textContent.indexOf('Loading Jarvis Cortex') !== -1) {
+        st.innerHTML = '<div class="empty-state">Cortex JS error: ' + String(ev.message || ev.error || 'unknown') + '</div>';
+      }
+    });
+    window.addEventListener('unhandledrejection', function (ev) {
+      var st = document.getElementById('stage');
+      var hp = document.getElementById('health-pill');
+      if (hp && hp.textContent === 'connecting…') { hp.className = 'pill pill-err'; hp.textContent = 'boot error'; }
+      if (st && st.textContent.indexOf('Loading Jarvis Cortex') !== -1) {
+        st.innerHTML = '<div class="empty-state">Cortex boot failed: ' + String(ev.reason || 'unknown') + '</div>';
+      }
+    });
+  </script>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+{
+  "name": "tencentdb-studio-sidecar",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "TencentDB Agent Memory live dashboard sidecar for Antigravity"
+}

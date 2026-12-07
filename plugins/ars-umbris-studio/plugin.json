@@ -1,0 +1,8 @@
+{
+  "name": "ars-umbris-studio",
+  "displayName": "Ars Umbris (au-host)",
+  "version": "2.1.2",
+  "description": "Verbatim upstream Ars Umbris au-host renderer, shared-deps, and 36 built projections wired directly to real au-host main modules and live au daemons.",
+  "author": "operator",
+  "logo": "assets/logo.svg"
+}

@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Container Terminal</title>
+  <!--SIDECAR_TOKEN_BRIDGE-->
+  <script src="/preload.js"></script>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="app" class="ct-shell">
+    <header class="ct-topbar">
+      <div class="ct-topbar-row">
+        <div class="ct-brand">
+          <img src="/assets/logo.svg" alt="" width="20" height="20">
+          <span class="ct-brand-title">Container Terminal</span>
+          <span id="health-pill" class="ct-pill">initializing…</span>
+          <span id="scope-pill" class="ct-pill ct-pill-scope" style="display:none"></span>
+        </div>
+        <div class="ct-actions">
+          <select id="container-select" class="ct-select" title="Select sandbox container"></select>
+          <button id="btn-ctrlc" class="ct-btn ct-btn-warn" type="button" title="Send Ctrl+C to sandbox">Ctrl+C</button>
+          <button id="btn-refresh" class="ct-btn" type="button" title="Refresh sandbox stream">↻</button>
+        </div>
+      </div>
+      <nav class="ct-tabs" role="tablist">
+        <button type="button" class="tab active" data-tab="terminal">Live CLI</button>
+        <button type="button" class="tab" data-tab="telemetry">Hooks &amp; SQLite</button>
+      </nav>
+    </header>
+
+    <main id="stage" class="ct-stage">
+      <section id="view-terminal" class="ct-view active">
+        <div id="ct-meta-bar" class="ct-meta-bar">
+          <span id="ct-meta-text">Checking session sandbox registry…</span>
+          <span id="ct-scroll-badge" class="ct-scroll-badge">LIVE FOLLOW</span>
+        </div>
+        <div id="ct-term-wrap" class="ct-term-wrap">
+          <div id="ct-term-scroll" class="ct-term-scroll" tabindex="0" aria-label="Sandbox container terminal output">
+            <pre id="ct-term-pre" class="ct-term-pre">Connecting to session sandbox…</pre>
+          </div>
+          <button id="btn-jump-bottom" class="ct-jump-btn" type="button" style="display:none">Jump to Live ↓</button>
+        </div>
+        <form id="ct-input-bar" class="ct-input-bar" autocomplete="off">
+          <input id="ct-input" class="ct-input" type="text" placeholder="Type prompt or command for sandbox CLI (Enter to send)…" />
+          <button type="button" id="btn-esc" class="ct-btn">Esc</button>
+          <button type="submit" class="ct-btn ct-btn-primary">Send ↵</button>
+        </form>
+      </section>
+
+      <section id="view-telemetry" class="ct-view">
+        <div id="ct-telemetry-scroll" class="ct-telemetry-scroll">
+          <div class="ct-empty">Select a sandbox container to inspect LASME / System One SQLite events.</div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      function showBootFailure(msg) {
+        var hp = document.getElementById('health-pill');
+        var pre = document.getElementById('ct-term-pre');
+        if (hp) { hp.className = 'ct-pill ct-pill-err'; hp.textContent = 'load error'; }
+        if (pre && !window.__STUDIO_BOOT_OK__) {
+          pre.textContent = String(msg || 'Container Terminal failed to initialize');
+        }
+      }
+      window.addEventListener('error', function (ev) {
+        showBootFailure('JS error: ' + String((ev && (ev.message || ev.error)) || 'script load failed'));
+      });
+      window.addEventListener('unhandledrejection', function (ev) {
+        showBootFailure('Boot rejection: ' + String((ev && ev.reason && (ev.reason.message || ev.reason)) || 'unknown'));
+      });
+      setTimeout(function () {
+        if (!window.__STUDIO_BOOT_OK__) {
+          showBootFailure('Container Terminal timed out waiting for /api/v1/containers');
+        }
+      }, 12000);
+    })();
+  </script>
+  <script src="/app.js"></script>
+</body>
+</html>

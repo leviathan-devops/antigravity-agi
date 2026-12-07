@@ -1,0 +1,8 @@
+{
+  "name": "epochseal-hook-cortex",
+  "displayName": "EpochSeal Hook Cortex",
+  "version": "8.0.0",
+  "description": "Multi-Runtime 6-Hook Lifecycle Observatory across tencentdb-memory, epochseal-continuity, and antigravity-swe-core (Paragon Enforcement), plus FSM Context Meter, Stop Review Cascade, and Live Gate Event Wire.",
+  "author": "operator",
+  "logo": "assets/logo.svg"
+}

@@ -1,0 +1,24 @@
+{
+  "schema": "antigravity-agi.user-config.v1",
+  "workspace_dir": "~/Workspace",
+  "data_root": "~/.antigravity-agi/data",
+  "gemini_config_dir": "~/.gemini/config",
+  "systemone": {
+    "backend": "gemini-decisions",
+    "model": "gemini-2.5-flash-lite",
+    "host": "127.0.0.1",
+    "port": 8090,
+    "timeout_sec": 12.0
+  },
+  "brain1": {
+    "mode": "lite-sqlite",
+    "host": "127.0.0.1",
+    "port": 8420
+  },
+  "container_testing": {
+    "backend": "auto"
+  },
+  "agent_computer": {
+    "mode": "auto"
+  }
+}

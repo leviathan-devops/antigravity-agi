@@ -1,0 +1,657 @@
+{
+  "decisions": {
+    "23dacc71": {
+      "canonical_key": "FABLE-D-105",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e1_zones",
+      "bound_symbols": [
+        "e1_pine.py::show_lsz_reach",
+        "example_app_zone_calc.py::REACH_MM"
+      ],
+      "invariant_expr": "REACH_MM == False",
+      "scenario": "Default show_lsz_reach / REACH_MM must be False on weekly example-project indicators",
+      "reasoning": "Prevents off-window LSZ sprawl across weekly DXY charts."
+    },
+    "9ce7170f": {
+      "canonical_key": "FABLE-LES-03",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "pine_runtime",
+      "bound_symbols": [
+        "canvas-app::barsLoaded"
+      ],
+      "invariant_expr": "barsLoaded >= 2000",
+      "scenario": "400-bar default starves HTF E1/E2 series",
+      "reasoning": "Always load full fixture bars >= 2000."
+    },
+    "348dee8d": {
+      "canonical_key": "FABLE-LES-04",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "pine_runtime",
+      "bound_symbols": [
+        "canvas-app::load"
+      ],
+      "invariant_expr": "legacy_v1 == False",
+      "scenario": "Never load locked legacy V1 scripts into active V4 CanvasApp",
+      "reasoning": "Prevents accidental comparison against retired V1 logic."
+    },
+    "4b9fa102": {
+      "canonical_key": "FABLE-LES-06",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "pine_runtime",
+      "bound_symbols": [
+        "main.mjs::UPSTREAM"
+      ],
+      "invariant_expr": "disjoint_ports == True",
+      "scenario": "Shared pine-station/vil-rail ports trigger PINE_STATION_SLOW timeouts",
+      "reasoning": "Each CanvasApp instance must bind isolated control/station/rail/room ports."
+    },
+    "09908832": {
+      "canonical_key": "FABLE-L-03",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "visual_verification",
+      "bound_symbols": [
+        "e1_pine.py::render"
+      ],
+      "invariant_expr": "live_ide_verified == True",
+      "scenario": "Always render freshly compiled example-project V4 Pine in live CanvasApp IDE",
+      "reasoning": "Headless chart proxies and stale .pine outputs hide real rendering bugs."
+    },
+    "d-dep-h1128": {
+      "canonical_key": "H1128-MECH-01",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e2_shapes",
+      "bound_symbols": [
+        "e2_chain.py::branch"
+      ],
+      "invariant_expr": "",
+      "scenario": "3.0 strong reactions deplete a zone into TP-TARGET only; NEVER treat 4+ reactions as a FORTRESS entry hold",
+      "reasoning": "Only fresh zones hold; 3+ strong hits mean depletion and must never return HOLD or FORTRESS."
+    },
+    "pv-auth-001": {
+      "canonical_key": "PV-RULE-001",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e2_shapes",
+      "bound_symbols": [
+        "src/example_app_v4/mod_1.py::rule_1"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #1 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #1 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-002": {
+      "canonical_key": "PV-RULE-002",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e3_setups",
+      "bound_symbols": [
+        "src/example_app_v4/mod_2.py::rule_2"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #2 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #2 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-003": {
+      "canonical_key": "PV-RULE-003",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e1_zones",
+      "bound_symbols": [
+        "src/example_app_v4/mod_3.py::rule_3"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #3 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #3 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-004": {
+      "canonical_key": "PV-RULE-004",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e2_shapes",
+      "bound_symbols": [
+        "src/example_app_v4/mod_4.py::rule_4"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #4 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #4 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-005": {
+      "canonical_key": "PV-RULE-005",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e3_setups",
+      "bound_symbols": [
+        "src/example_app_v4/mod_5.py::rule_5"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #5 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #5 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-006": {
+      "canonical_key": "PV-RULE-006",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e1_zones",
+      "bound_symbols": [
+        "src/example_app_v4/mod_0.py::rule_6"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #6 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #6 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-007": {
+      "canonical_key": "PV-RULE-007",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e2_shapes",
+      "bound_symbols": [
+        "src/example_app_v4/mod_1.py::rule_7"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #7 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #7 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-008": {
+      "canonical_key": "PV-RULE-008",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e3_setups",
+      "bound_symbols": [
+        "src/example_app_v4/mod_2.py::rule_8"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #8 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #8 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-009": {
+      "canonical_key": "PV-RULE-009",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e1_zones",
+      "bound_symbols": [
+        "src/example_app_v4/mod_3.py::rule_9"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #9 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #9 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-010": {
+      "canonical_key": "PV-RULE-010",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e2_shapes",
+      "bound_symbols": [
+        "src/example_app_v4/mod_4.py::rule_10"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #10 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #10 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-011": {
+      "canonical_key": "PV-RULE-011",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e3_setups",
+      "bound_symbols": [
+        "src/example_app_v4/mod_5.py::rule_11"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #11 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #11 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-012": {
+      "canonical_key": "PV-RULE-012",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e1_zones",
+      "bound_symbols": [
+        "src/example_app_v4/mod_0.py::rule_12"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #12 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #12 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-013": {
+      "canonical_key": "PV-RULE-013",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e2_shapes",
+      "bound_symbols": [
+        "src/example_app_v4/mod_1.py::rule_13"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #13 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #13 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-014": {
+      "canonical_key": "PV-RULE-014",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e3_setups",
+      "bound_symbols": [
+        "src/example_app_v4/mod_2.py::rule_14"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #14 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #14 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-015": {
+      "canonical_key": "PV-RULE-015",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e1_zones",
+      "bound_symbols": [
+        "src/example_app_v4/mod_3.py::rule_15"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #15 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #15 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-016": {
+      "canonical_key": "PV-RULE-016",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e2_shapes",
+      "bound_symbols": [
+        "src/example_app_v4/mod_4.py::rule_16"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #16 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #16 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-017": {
+      "canonical_key": "PV-RULE-017",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e3_setups",
+      "bound_symbols": [
+        "src/example_app_v4/mod_5.py::rule_17"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #17 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #17 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-018": {
+      "canonical_key": "PV-RULE-018",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e1_zones",
+      "bound_symbols": [
+        "src/example_app_v4/mod_0.py::rule_18"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #18 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #18 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-019": {
+      "canonical_key": "PV-RULE-019",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e2_shapes",
+      "bound_symbols": [
+        "src/example_app_v4/mod_1.py::rule_19"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #19 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #19 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-020": {
+      "canonical_key": "PV-RULE-020",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e3_setups",
+      "bound_symbols": [
+        "src/example_app_v4/mod_2.py::rule_20"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #20 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #20 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-021": {
+      "canonical_key": "PV-RULE-021",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e1_zones",
+      "bound_symbols": [
+        "src/example_app_v4/mod_3.py::rule_21"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #21 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #21 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-022": {
+      "canonical_key": "PV-RULE-022",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e2_shapes",
+      "bound_symbols": [
+        "src/example_app_v4/mod_4.py::rule_22"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #22 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #22 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-023": {
+      "canonical_key": "PV-RULE-023",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e3_setups",
+      "bound_symbols": [
+        "src/example_app_v4/mod_5.py::rule_23"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #23 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #23 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-024": {
+      "canonical_key": "PV-RULE-024",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e1_zones",
+      "bound_symbols": [
+        "src/example_app_v4/mod_0.py::rule_24"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #24 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #24 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-025": {
+      "canonical_key": "PV-RULE-025",
+      "lifecycle": "SEALED",
+      "weight_tier": "W5",
+      "category": "e2_shapes",
+      "bound_symbols": [
+        "src/example_app_v4/mod_1.py::rule_25"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #25 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #25 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-026": {
+      "canonical_key": "PV-RULE-026",
+      "lifecycle": "SEALED",
+      "weight_tier": "W4",
+      "category": "e3_setups",
+      "bound_symbols": [
+        "src/example_app_v4/mod_2.py::rule_26"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #26 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #26 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-027": {
+      "canonical_key": "PV-RULE-027",
+      "lifecycle": "SEALED",
+      "weight_tier": "W4",
+      "category": "e1_zones",
+      "bound_symbols": [
+        "src/example_app_v4/mod_3.py::rule_27"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #27 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #27 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-028": {
+      "canonical_key": "PV-RULE-028",
+      "lifecycle": "SEALED",
+      "weight_tier": "W4",
+      "category": "e2_shapes",
+      "bound_symbols": [
+        "src/example_app_v4/mod_4.py::rule_28"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #28 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #28 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-029": {
+      "canonical_key": "PV-RULE-029",
+      "lifecycle": "SEALED",
+      "weight_tier": "W4",
+      "category": "e3_setups",
+      "bound_symbols": [
+        "src/example_app_v4/mod_5.py::rule_29"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #29 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #29 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-030": {
+      "canonical_key": "PV-RULE-030",
+      "lifecycle": "SEALED",
+      "weight_tier": "W4",
+      "category": "e1_zones",
+      "bound_symbols": [
+        "src/example_app_v4/mod_0.py::rule_30"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #30 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #30 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-031": {
+      "canonical_key": "PV-RULE-031",
+      "lifecycle": "SEALED",
+      "weight_tier": "W4",
+      "category": "e2_shapes",
+      "bound_symbols": [
+        "src/example_app_v4/mod_1.py::rule_31"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #31 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #31 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-032": {
+      "canonical_key": "PV-RULE-032",
+      "lifecycle": "SEALED",
+      "weight_tier": "W4",
+      "category": "e3_setups",
+      "bound_symbols": [
+        "src/example_app_v4/mod_2.py::rule_32"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #32 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #32 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-033": {
+      "canonical_key": "PV-RULE-033",
+      "lifecycle": "SEALED",
+      "weight_tier": "W4",
+      "category": "e1_zones",
+      "bound_symbols": [
+        "src/example_app_v4/mod_3.py::rule_33"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #33 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #33 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-034": {
+      "canonical_key": "PV-RULE-034",
+      "lifecycle": "SEALED",
+      "weight_tier": "W4",
+      "category": "e2_shapes",
+      "bound_symbols": [
+        "src/example_app_v4/mod_4.py::rule_34"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #34 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #34 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-035": {
+      "canonical_key": "PV-RULE-035",
+      "lifecycle": "SEALED",
+      "weight_tier": "W4",
+      "category": "e3_setups",
+      "bound_symbols": [
+        "src/example_app_v4/mod_5.py::rule_35"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #35 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #35 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-036": {
+      "canonical_key": "PV-RULE-036",
+      "lifecycle": "SEALED",
+      "weight_tier": "W4",
+      "category": "e1_zones",
+      "bound_symbols": [
+        "src/example_app_v4/mod_0.py::rule_36"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #36 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #36 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-037": {
+      "canonical_key": "PV-RULE-037",
+      "lifecycle": "SEALED",
+      "weight_tier": "W4",
+      "category": "e2_shapes",
+      "bound_symbols": [
+        "src/example_app_v4/mod_1.py::rule_37"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #37 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #37 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-038": {
+      "canonical_key": "PV-RULE-038",
+      "lifecycle": "SEALED",
+      "weight_tier": "W4",
+      "category": "e3_setups",
+      "bound_symbols": [
+        "src/example_app_v4/mod_2.py::rule_38"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #38 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #38 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-039": {
+      "canonical_key": "PV-RULE-039",
+      "lifecycle": "SEALED",
+      "weight_tier": "W4",
+      "category": "e1_zones",
+      "bound_symbols": [
+        "src/example_app_v4/mod_3.py::rule_39"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #39 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #39 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-040": {
+      "canonical_key": "PV-RULE-040",
+      "lifecycle": "SEALED",
+      "weight_tier": "W4",
+      "category": "e2_shapes",
+      "bound_symbols": [
+        "src/example_app_v4/mod_4.py::rule_40"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #40 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #40 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-041": {
+      "canonical_key": "PV-RULE-041",
+      "lifecycle": "SEALED",
+      "weight_tier": "W4",
+      "category": "e3_setups",
+      "bound_symbols": [
+        "src/example_app_v4/mod_5.py::rule_41"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #41 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #41 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-042": {
+      "canonical_key": "PV-RULE-042",
+      "lifecycle": "SEALED",
+      "weight_tier": "W4",
+      "category": "e1_zones",
+      "bound_symbols": [
+        "src/example_app_v4/mod_0.py::rule_42"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #42 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #42 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-043": {
+      "canonical_key": "PV-RULE-043",
+      "lifecycle": "SEALED",
+      "weight_tier": "W4",
+      "category": "e2_shapes",
+      "bound_symbols": [
+        "src/example_app_v4/mod_1.py::rule_43"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #43 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #43 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-044": {
+      "canonical_key": "PV-RULE-044",
+      "lifecycle": "SEALED",
+      "weight_tier": "W4",
+      "category": "e3_setups",
+      "bound_symbols": [
+        "src/example_app_v4/mod_2.py::rule_44"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #44 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #44 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-045": {
+      "canonical_key": "PV-RULE-045",
+      "lifecycle": "SEALED",
+      "weight_tier": "W4",
+      "category": "e1_zones",
+      "bound_symbols": [
+        "src/example_app_v4/mod_3.py::rule_45"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #45 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #45 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-046": {
+      "canonical_key": "PV-RULE-046",
+      "lifecycle": "SEALED",
+      "weight_tier": "W4",
+      "category": "e2_shapes",
+      "bound_symbols": [
+        "src/example_app_v4/mod_4.py::rule_46"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #46 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #46 preserving exact Fable V3 structural parity."
+    },
+    "pv-auth-047": {
+      "canonical_key": "PV-RULE-047",
+      "lifecycle": "SEALED",
+      "weight_tier": "W4",
+      "category": "e3_setups",
+      "bound_symbols": [
+        "src/example_app_v4/mod_5.py::rule_47"
+      ],
+      "invariant_expr": "",
+      "scenario": "example-project Vision authoritative rule #47 governing zone/shape confluence and weekly pine framing",
+      "reasoning": "Sealed domain decision #47 preserving exact Fable V3 structural parity."
+    },
+    "pb-prov-001": {
+      "decision_id": "pb-prov-001",
+      "canonical_key": "PB-CALIBRATED-ZOOM-BOUNDS",
+      "lifecycle": "PROVISIONAL",
+      "weight_tier": "W4",
+      "category": "pine_runtime",
+      "bound_symbols": [],
+      "invariant_expr": "MAX_WEEKLY_RANGE_DAYS == 18.0",
+      "scenario": "Pin CanvasApp weekly zoom range ceiling at 18.0 days (W-1 + W0 13d + 5d margin) in scs_canvas_app_firewall.py",
+      "reasoning": "Derived from example-project W6 incident 7748bcfe where 138.4d multi-month squish hid all weekly zone labels; 18.0d preserves W-1 + W0 context while blocking multi-month collapse.",
+      "outcome": "Pinned MAX_WEEKLY_RANGE_DAYS = 18.0 and MIN_GEOMETRY_SPAN_RATIO = 0.45 in scs_canvas_app_firewall.py:37-38.",
+      "evidence_refs": [
+        "/sandbox/home/.gemini/config/plugins/semantica-common-sense/scripts/scs_canvas_app_firewall.py:37"
+      ],
+      "updated_at": "2026-12-01T00:00:00Z"
+    }
+  }
+}

@@ -1,0 +1,687 @@
+#!/usr/bin/env python3
+"""agy-checkpoint v2.0 — Antigravity Git Checkpoint & TencentDB Worktree-Graph CLI.
+
+Replaces legacy OMP Checkpoints/<TOKEN>/ folder copies with real, auditable Git history
+and automatic Git-to-TencentDB ("TensorDB") worktree/commit/visual/codegraph indexing:
+  - Every milestone commit uses `checkpoint(<UNIQUE-TOKEN>): <summary>` + annotated tag `<UNIQUE-TOKEN>`
+  - Pre-stage secret scan blocks accidental key/token leaks before `git add`
+  - Rejects spaces, 1-word slop heads ("wip", "fix", "update"), and hex-slop tokens
+  - Archives mandatory live runtime PNGs (`visual/<TOKEN>.png` + `visual/runtime-state.png` + `VISUAL_CHECKPOINTS_LOG.md`)
+  - Maintains `CHECKPOINT_MANIFEST.md` with SHA-256 fingerprints
+  - Supports `.example-project-review/COMMIT_BRIEF.md` staging for Hydrogen-High gated repos
+  - Automatically syncs the repo's Git Worktree + Branch + Tag + Commit DAG + Review Receipts +
+    Visual SHA chain + optional @colbymchenry/codegraph AST stats into TencentDB (`tdai-memory` :8420 + FTS5)
+
+Usage:
+  agy-checkpoint init <project-slug> [--dir <path>]
+  agy-checkpoint commit <UNIQUE-TOKEN> --summary "<desc>" [--repo <path>] [--visual <png>] [--brief <file>] [--no-tag] [--no-tdai]
+  agy-checkpoint sync-graph [--repo <path>] [--write-doc] [--codegraph] [--session-id <conv-id>]
+  agy-checkpoint status [--repo <path>]
+  agy-checkpoint audit [--root <repos-dir>]
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+# BUG-ES-07 Fix: ensure GNOME Keyring / `gh` auth works inside non-interactive tool subshells
+if sys.platform.startswith("linux") and not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+    _bus_sock = Path(f"/run/user/{os.getuid()}/bus")
+    if _bus_sock.exists():
+        os.environ["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={_bus_sock}"
+
+DEFAULT_REPOS_ROOT = Path("~/.antigravity-agi/data/repos")
+TDAI_SCRIPTS_DIR = Path("~/.gemini/config/plugins/tencentdb-memory/scripts")
+MEMORY_KNOWLEDGE_DIR = Path("~/TencentDB-Agent-Memory/MemoryKnowledge")
+
+TOKEN_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{4,96}$")
+HASH_SLOP_RE = re.compile(r"^[0-9a-f]{6,40}$", re.I)
+SLOP_TOKENS = {
+    "wip", "temp", "tmp", "test", "testing", "fix", "fixes", "fixed",
+    "update", "updates", "updated", "save", "saved", "checkpoint",
+    "commit", "misc", "changes", "cleanup", "refactor", "stuff",
+}
+SECRET_RE = re.compile(
+    r"(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|gho_[A-Za-z0-9]{30,}|"
+    r"AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)"
+)
+
+DEFAULT_GITIGNORE = """# Runtime caches & transient state
+__pycache__/
+*.py[cod]
+*.sqlite-wal
+*.sqlite-shm
+.DS_Store
+node_modules/
+.venv/
+.codegraph/
+dist-tmp/
+*.tmp
+*.log
+.env
+.env.*
+# Large raw renders (keep visual/*.png checkpoints; exclude raw .mp4/.wav)
+*.mp4
+*.mov
+*.wav
+"""
+
+DEFAULT_COMMIT_MSG_HOOK = """#!/usr/bin/env bash
+set -euo pipefail
+MSG_FILE="$1"
+FIRST_LINE="$(head -n 1 "$MSG_FILE" | tr -d '\\r')"
+if ! echo "$FIRST_LINE" | grep -Eq '^(checkpoint|feat|fix|chore|docs|refactor)\\([A-Za-z][A-Za-z0-9._-]{4,96}\\): .{8,}$'; then
+  echo "COMMIT_MSG_REJECTED: '$FIRST_LINE'" >&2
+  echo "Required format: checkpoint(<Semantic-Token-State>): <concise milestone summary>" >&2
+  exit 1
+fi
+"""
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def run_git(repo: Path, *args: str, check: bool = True, timeout: int = 300) -> subprocess.CompletedProcess[str]:
+    res = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    if check and res.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed ({res.returncode}): {res.stderr.strip() or res.stdout.strip()}")
+    return res
+
+
+def validate_token(token: str) -> str:
+    t = token.strip()
+    if " " in t or "\t" in t:
+        raise ValueError(f"CHECKPOINT_TOKEN_HAS_SPACES: '{t}' — use hyphens/dots only (no spaces).")
+    if t.lower() in SLOP_TOKENS or ("-" not in t and "_" not in t):
+        raise ValueError(
+            f"CHECKPOINT_TOKEN_SLOP: '{t}' — token must carry hyphenated <ProjectOrWave>-<Milestone>-<State> semantics."
+        )
+    if not TOKEN_RE.match(t) or HASH_SLOP_RE.match(t):
+        raise ValueError(
+            f"CHECKPOINT_TOKEN_INVALID: '{t}' — must start with a letter, 5-97 chars of [A-Za-z0-9._-], "
+            "and encode milestone+state (e.g. example_appVision-v4-W9-PendingShipApproval), never random hex slop."
+        )
+    return t
+
+
+def scan_repo_for_secrets(repo: Path) -> list[str]:
+    hits: list[str] = []
+    st = run_git(repo, "status", "--porcelain", check=False).stdout.splitlines()
+    candidates: list[Path] = []
+    for ln in st:
+        if len(ln) < 4 or ln.startswith(" D ") or ln.startswith("D  "):
+            continue
+        rel = ln[3:].strip().strip('"')
+        if " -> " in rel:
+            rel = rel.split(" -> ", 1)[1].strip()
+        p = repo / rel
+        if p.is_file():
+            candidates.append(p)
+        elif p.is_dir():
+            candidates.extend(f for f in p.rglob("*") if f.is_file() and ".git" not in f.parts)
+    for fp in candidates:
+        if fp.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".pdf", ".sqlite", ".db", ".pyc"}:
+            continue
+        if fp.stat().st_size > 2_000_000:
+            continue
+        try:
+            txt = fp.read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            continue
+        m = SECRET_RE.search(txt)
+        if m:
+            rel_s = str(fp.relative_to(repo))
+            # Allow regex definitions inside security/firewall/hook scanners themselves
+            if any(k in rel_s for k in ("firewall", "hook", "tdai_client", "agy-checkpoint", "test_")):
+                continue
+            hits.append(f"{rel_s}: matched secret pattern '{m.group(0)[:8]}...'")
+    return hits
+
+
+def collect_codegraph_stats(repo: Path) -> dict[str, Any] | None:
+    """Optionally run @colbymchenry/codegraph via MemoryKnowledge to index AST symbols/edges locally."""
+    if not MEMORY_KNOWLEDGE_DIR.is_dir():
+        return None
+    script = """
+import { createRequire } from 'node:module';
+const req = createRequire(process.cwd() + '/package.json');
+const cgMod = req('@colbymchenry/codegraph');
+const CodeGraph = cgMod.CodeGraph || (cgMod.default && cgMod.default.CodeGraph);
+const isInit = cgMod.isInitialized || (cgMod.default && cgMod.default.isInitialized);
+const target = process.argv[1];
+(async () => {
+  const cg = isInit(target) ? await CodeGraph.open(target) : await CodeGraph.init(target, { index: true });
+  if (isInit(target)) await cg.indexAll();
+  const st = cg.getStats();
+  if (typeof cg.close === 'function') cg.close();
+  console.log(JSON.stringify(st));
+})().catch(e => { console.error(e.message || String(e)); process.exit(1); });
+"""
+    try:
+        res = subprocess.run(
+            ["node", "--input-type=module", "-e", script, str(repo)],
+            cwd=str(MEMORY_KNOWLEDGE_DIR),
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip().startswith("{")]
+            if lines:
+                return json.loads(lines[-1])
+    except Exception as exc:
+        return {"error": str(exc)[:200]}
+    return None
+
+
+def build_git_worktree_graph(repo: Path, run_codegraph: bool = False) -> dict[str, Any]:
+    slug = repo.name
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    head_full = run_git(repo, "rev-parse", "HEAD", check=False).stdout.strip()
+    head_short = head_full[:7] if head_full else ""
+    active_branch = run_git(repo, "rev-parse", "--abbrev-ref", "HEAD", check=False).stdout.strip()
+    dirty_lines = [ln for ln in run_git(repo, "status", "--porcelain", check=False).stdout.splitlines() if ln.strip()]
+
+    # Worktrees
+    worktrees: list[dict[str, str]] = []
+    wt_cur: dict[str, str] = {}
+    for ln in run_git(repo, "worktree", "list", "--porcelain", check=False).stdout.splitlines():
+        if not ln.strip():
+            if wt_cur:
+                worktrees.append(wt_cur)
+                wt_cur = {}
+            continue
+        if ln.startswith("worktree "):
+            wt_cur["path"] = ln[9:].strip()
+        elif ln.startswith("HEAD "):
+            wt_cur["head"] = ln[5:].strip()[:12]
+        elif ln.startswith("branch "):
+            wt_cur["branch"] = ln[7:].strip().replace("refs/heads/", "")
+        elif ln == "detached":
+            wt_cur["branch"] = "(detached)"
+    if wt_cur:
+        worktrees.append(wt_cur)
+
+    # Branches
+    branches: list[dict[str, str]] = []
+    for ln in run_git(repo, "for-each-ref", "--format=%(refname:short)|%(objectname:short=12)|%(committerdate:iso8601-strict)", "refs/heads", check=False).stdout.splitlines():
+        parts = ln.split("|")
+        if len(parts) >= 3:
+            branches.append({"name": parts[0], "sha12": parts[1], "updatedAt": parts[2]})
+
+    # Tags (dereferenced commit SHA for annotated tags)
+    tags: list[dict[str, str]] = []
+    tag_by_sha7: dict[str, list[str]] = {}
+    for ln in run_git(repo, "for-each-ref", "--sort=creatordate", "--format=%(refname:short)|%(objectname:short=12)|%(*objectname:short=12)|%(contents:subject)", "refs/tags", check=False).stdout.splitlines():
+        parts = ln.split("|", 3)
+        if len(parts) == 4:
+            tname, obj_sha, deref_sha, subj = parts
+            target_sha = deref_sha or obj_sha
+            tags.append({"tag": tname, "commitSha12": target_sha, "tagObjSha12": obj_sha, "subject": subj})
+            tag_by_sha7.setdefault(target_sha[:7], []).append(tname)
+
+    # Commits DAG
+    commits: list[dict[str, Any]] = []
+    tok_re = re.compile(r"^checkpoint\(([^)]+)\):\s*(.*)$")
+    fmt = "%H|%h|%P|%cI|%s"
+    for ln in run_git(repo, "log", "--all", "--date-order", f"--pretty=format:{fmt}", check=False).stdout.splitlines():
+        parts = ln.split("|", 4)
+        if len(parts) != 5:
+            continue
+        full_h, short_h, parents_raw, cdate, subj = parts
+        m = tok_re.match(subj)
+        token = m.group(1) if m else ""
+        parents = [p[:7] for p in parents_raw.split() if p]
+        commits.append({
+            "sha": full_h,
+            "sha7": short_h[:7],
+            "parents": parents,
+            "date": cdate,
+            "token": token,
+            "tags": tag_by_sha7.get(short_h[:7], []),
+            "subject": subj,
+        })
+
+    # Pre-commit Hydrogen-High review receipts (if present)
+    receipts: list[dict[str, Any]] = []
+    rec_dir = repo / ".git" / "example-project-review-receipts"
+    if rec_dir.is_dir():
+        for jf in sorted(rec_dir.glob("*.json")):
+            try:
+                obj = json.loads(jf.read_text(encoding="utf-8"))
+                if obj.get("verdict") == "APPROVE":
+                    receipts.append({
+                        "bundleSha12": str(obj.get("bundle_sha", ""))[:12],
+                        "timestamp": obj.get("timestamp_utc", ""),
+                        "model": obj.get("model", ""),
+                        "verdict": obj.get("verdict", ""),
+                        "conversationId": str(obj.get("conversation_id", ""))[:8],
+                        "durationSec": obj.get("duration_seconds", 0),
+                    })
+            except Exception:
+                pass
+
+    # Visual runtime PNGs
+    visuals: list[dict[str, str]] = []
+    vdir = repo / "visual"
+    if vdir.is_dir():
+        for pf in sorted(vdir.glob("*.png")):
+            visuals.append({"file": f"visual/{pf.name}", "sha16": sha256_file(pf)[:16], "bytes": str(pf.stat().st_size)})
+
+    remotes = [ln for ln in run_git(repo, "remote", "-v", check=False).stdout.splitlines() if ln.strip()]
+
+    # Build Mermaid flowchart TD (<= 24 most recent commits so CanvasGraph stays crisp)
+    mermaid_lines = ["flowchart TD"]
+    shown = list(reversed(commits[:20]))
+    shown_ids = {c["sha7"] for c in shown}
+    for c in shown:
+        nid = f"c_{c['sha7']}"
+        tlabel = c["tags"][0] if c["tags"] else (c["token"] or c["sha7"])
+        tlabel_clean = re.sub(r'["\[\]]', "", tlabel)[:44]
+        mermaid_lines.append(f'  {nid}["{c["sha7"]} · {tlabel_clean}"]')
+    for c in shown:
+        nid = f"c_{c['sha7']}"
+        for p in c["parents"]:
+            if p in shown_ids:
+                mermaid_lines.append(f"  c_{p} --> {nid}")
+    for b in branches:
+        b7 = b["sha12"][:7]
+        if b7 in shown_ids:
+            bid = re.sub(r"[^A-Za-z0-9_]", "_", b["name"])
+            mermaid_lines.append(f'  br_{bid}(["branch: {b["name"]}"]) -.-> c_{b7}')
+
+    cg_stats = collect_codegraph_stats(repo) if run_codegraph else None
+
+    return {
+        "schema": "agy-git-worktree-graph/v2",
+        "generatedAt": now_iso,
+        "project": slug,
+        "repoPath": str(repo),
+        "activeBranch": active_branch,
+        "headSha": head_full,
+        "headSha7": head_short,
+        "clean": len(dirty_lines) == 0,
+        "dirtyCount": len(dirty_lines),
+        "remotes": remotes,
+        "worktrees": worktrees,
+        "branches": branches,
+        "tags": tags,
+        "commitCount": len(commits),
+        "commits": commits,
+        "reviewReceipts": receipts,
+        "visualArtifacts": visuals,
+        "codegraphStats": cg_stats,
+        "mermaidDag": "\n".join(mermaid_lines),
+    }
+
+
+def sync_graph_to_tdai(graph: dict[str, Any], session_id: str = "") -> dict[str, Any]:
+    if str(TDAI_SCRIPTS_DIR) not in sys.path:
+        sys.path.insert(0, str(TDAI_SCRIPTS_DIR))
+    try:
+        import tdai_client as tc  # type: ignore
+    except Exception as exc:
+        return {"ok": False, "error": f"tdai_client_import_failed: {exc}"}
+
+    slug = graph["project"]
+    summary = (
+        f"Git Worktree & Checkpoint Graph for {slug}: branch={graph['activeBranch']} "
+        f"HEAD={graph['headSha7']} clean={graph['clean']} commits={graph['commitCount']} "
+        f"tags={len(graph['tags'])} worktrees={len(graph['worktrees'])} receipts={len(graph['reviewReceipts'])}"
+    )
+    rows_md = [
+        f"# {slug} — Git Worktree & Checkpoint Lineage Graph",
+        f"- **Repo:** `{graph['repoPath']}` | **Active Branch:** `{graph['activeBranch']}` | **HEAD:** `{graph['headSha'][:12]}` | **Clean:** `{graph['clean']}` (`dirty={graph['dirtyCount']}`)",
+        f"- **Worktrees ({len(graph['worktrees'])}):** " + ", ".join(f"`{w.get('path')} [{w.get('branch')} @ {w.get('head')}]`" for w in graph["worktrees"]),
+        f"- **Branches ({len(graph['branches'])}):** " + ", ".join(f"`{b['name']} -> {b['sha12']}`" for b in graph["branches"]),
+        f"- **Remotes:** `{', '.join(graph['remotes']) if graph['remotes'] else 'LOCAL_ONLY (awaiting gh auth / origin)'}`",
+    ]
+    if graph.get("codegraphStats"):
+        rows_md.append(f"- **CodeGraph AST Stats:** `{json.dumps(graph['codegraphStats'])}`")
+    rows_md.append("\n## Checkpoint Commit Chain (Newest First)")
+    rows_md.append("| SHA | Date | Milestone Token / Tags | Parents | Subject |")
+    rows_md.append("|---|---|---|---|---|")
+    for c in graph["commits"][:25]:
+        t_str = ", ".join(c["tags"]) if c["tags"] else (c["token"] or "-")
+        p_str = ", ".join(c["parents"]) or "ROOT"
+        rows_md.append(f"| `{c['sha7']}` | `{c['date'][:10]}` | `{t_str}` | `{p_str}` | {c['subject'][:90]} |")
+    if graph["reviewReceipts"]:
+        rows_md.append("\n## Verified Pre-Commit Review Receipts")
+        for r in graph["reviewReceipts"][-10:]:
+            rows_md.append(f"- `bundle={r['bundleSha12']}` · `{r['model']}` · `{r['verdict']}` · `conv={r['conversationId']}` (`{r['durationSec']}s` @ `{r['timestamp']}`)")
+    rows_md.append("\n## Mermaid DAG\n```mermaid\n" + graph["mermaidDag"] + "\n```")
+
+    details = "\n".join(rows_md)
+    if len(details) > 7000:
+        details = details[:6950] + "\n... [full DAG stored in .git/tdai-git-worktree-graph.json]"
+    res_kb = tc.kb_card_upsert(
+        card_id=f"git-worktree-graph:{slug}",
+        project=slug,
+        category="git_worktree_graph",
+        title=f"{slug} — Git Worktree, Checkpoint Tags & TencentDB Lineage Graph",
+        keywords=f"{slug},git,worktree,checkpoint,tags,lineage,{graph['headSha7']}",
+        summary=summary[:240],
+        details=details,
+        paths=graph["repoPath"],
+    )
+    out: dict[str, Any] = {"ok": True, "kbCard": res_kb}
+    if session_id.strip():
+        res_ck = tc.store_checkpoint(
+            objective=f"Git Checkpoint Synced: {slug} @ {graph['headSha7']} ({graph['activeBranch']}, clean={graph['clean']})",
+            canvas_graph=graph["mermaidDag"],
+            state=summary,
+            branch=graph["activeBranch"],
+            workspace=graph["repoPath"],
+            session_id=session_id.strip(),
+        )
+        out["checkpoint"] = res_ck
+    return out
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    slug = re.sub(r"[^a-zA-Z0-9._-]", "-", args.project.strip()).strip("-")
+    if not slug:
+        print("ERROR: empty project slug", file=sys.stderr)
+        return 2
+    repo = Path(args.dir).expanduser().resolve() if args.dir else (DEFAULT_REPOS_ROOT / slug)
+    repo.mkdir(parents=True, exist_ok=True)
+    for sub in ("docs", "reports", "visual", ".githooks"):
+        (repo / sub).mkdir(parents=True, exist_ok=True)
+
+    gi = repo / ".gitignore"
+    if not gi.exists():
+        gi.write_text(DEFAULT_GITIGNORE, encoding="utf-8")
+
+    cmsg = repo / ".githooks" / "commit-msg"
+    if not cmsg.exists():
+        cmsg.write_text(DEFAULT_COMMIT_MSG_HOOK, encoding="utf-8")
+        cmsg.chmod(0o755)
+
+    if not (repo / ".git").exists():
+        run_git(repo, "init", "-b", "main")
+        run_git(repo, "config", "user.name", "Antigravity Engineering")
+        run_git(repo, "config", "user.email", "antigravity@operator.local")
+        run_git(repo, "config", "core.hooksPath", ".githooks")
+
+    manifest = repo / "CHECKPOINT_MANIFEST.md"
+    if not manifest.exists():
+        manifest.write_text(
+            f"# {slug} — Checkpoint Manifest\n\n"
+            f"- **Repo Path:** `{repo}`\n"
+            f"- **TencentDB Git Graph Card:** `git-worktree-graph:{slug}` (`project=\"{slug}\"`)\n"
+            f"- **Threads Build Log:** `antigravity/{slug}-build-log` (18 micro-threads via `/update-build-log`)\n"
+            f"- **Initialized:** {datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}\n\n"
+            "## Checkpoints\n",
+            encoding="utf-8",
+        )
+
+    vlog = repo / "VISUAL_CHECKPOINTS_LOG.md"
+    if not vlog.exists():
+        vlog.write_text(
+            f"# {slug} — Visual Checkpoints Log\n\n"
+            "| Timestamp (UTC) | Checkpoint Token | Visual File | SHA-256 | Runtime State Depicted |\n"
+            "|---|---|---|---|---|\n",
+            encoding="utf-8",
+        )
+
+    print(json.dumps({
+        "ok": True,
+        "action": "init",
+        "project": slug,
+        "repo": str(repo),
+        "branch": run_git(repo, "rev-parse", "--abbrev-ref", "HEAD", check=False).stdout.strip() or "main",
+        "hooksPath": run_git(repo, "config", "--get", "core.hooksPath", check=False).stdout.strip(),
+        "next": f"agy-checkpoint commit <UNIQUE-TOKEN> --repo {repo} --summary '...' --visual <png>",
+    }, indent=2))
+    return 0
+
+
+def cmd_commit(args: argparse.Namespace) -> int:
+    token = validate_token(args.token)
+    repo = Path(args.repo).expanduser().resolve()
+    if not (repo / ".git").exists():
+        print(f"ERROR: {repo} is not a standalone git repository (.git missing). Run `agy-checkpoint init` first.", file=sys.stderr)
+        return 2
+    summary = re.sub(r"\s+", " ", (args.summary or "").strip())
+    if len(summary) < 12:
+        print("ERROR: --summary must describe what the checkpoint contains (>=12 chars).", file=sys.stderr)
+        return 2
+
+    secret_hits = scan_repo_for_secrets(repo)
+    if secret_hits:
+        print("CHECKPOINT_SECRET_DETECTED — aborting before staging:", file=sys.stderr)
+        for h in secret_hits[:10]:
+            print(f"  - {h}", file=sys.stderr)
+        return 2
+
+    if args.brief:
+        bsrc = Path(args.brief).expanduser().resolve()
+        if not bsrc.is_file():
+            print(f"ERROR: --brief file not found: {bsrc}", file=sys.stderr)
+            return 2
+        bdst = repo / ".example-project-review" / "COMMIT_BRIEF.md"
+        bdst.parent.mkdir(parents=True, exist_ok=True)
+        if bsrc != bdst:
+            shutil.copy2(bsrc, bdst)
+
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    visual_sha = ""
+    visual_rel = ""
+    if args.visual:
+        vsrc = Path(args.visual).expanduser().resolve()
+        if not vsrc.is_file():
+            print(f"ERROR: --visual file not found: {vsrc}", file=sys.stderr)
+            return 2
+        vdir = repo / "visual"
+        vdir.mkdir(parents=True, exist_ok=True)
+        vdst_tok = vdir / f"{token}{vsrc.suffix.lower() or '.png'}"
+        vdst_cur = vdir / f"runtime-state{vsrc.suffix.lower() or '.png'}"
+        if vsrc != vdst_tok:
+            shutil.copy2(vsrc, vdst_tok)
+        if vsrc != vdst_cur:
+            shutil.copy2(vsrc, vdst_cur)
+        visual_sha = sha256_file(vdst_tok)
+        visual_rel = f"visual/{vdst_tok.name}"
+        vlog = repo / "VISUAL_CHECKPOINTS_LOG.md"
+        if not vlog.exists():
+            vlog.write_text(
+                f"# {repo.name} — Visual Checkpoints Log\n\n"
+                "| Timestamp (UTC) | Checkpoint Token | Visual File | SHA-256 | Runtime State Depicted |\n"
+                "|---|---|---|---|---|\n",
+                encoding="utf-8",
+            )
+        with vlog.open("a", encoding="utf-8") as fh:
+            fh.write(f"| {now_iso} | `{token}` | `{visual_rel}` | `{visual_sha[:16]}` | {summary} |\n")
+
+    manifest = repo / "CHECKPOINT_MANIFEST.md"
+    if not manifest.exists():
+        manifest.write_text(f"# {repo.name} — Checkpoint Manifest\n\n## Checkpoints\n", encoding="utf-8")
+    file_count = sum(1 for p in repo.rglob("*") if p.is_file() and ".git" not in p.parts and ".codegraph" not in p.parts)
+    entry_line = f"- **{now_iso}** · `{token}` — {summary} (files={file_count}"
+    if visual_sha:
+        entry_line += f", visual=`{visual_rel}` sha=`{visual_sha[:16]}`"
+    entry_line += ")\n"
+    with manifest.open("a", encoding="utf-8") as fh:
+        fh.write(entry_line)
+
+    run_git(repo, "add", "-A")
+    st = run_git(repo, "status", "--porcelain").stdout.strip()
+    if not st:
+        print(json.dumps({"ok": True, "action": "commit", "noop": True, "message": "Working tree clean; nothing to commit."}))
+        return 0
+
+    commit_msg = f"checkpoint({token}): {summary}"
+    run_git(repo, "commit", "-m", commit_msg, timeout=300)
+    head_sha = run_git(repo, "rev-parse", "--short=12", "HEAD").stdout.strip()
+
+    tagged = False
+    if not args.no_tag:
+        run_git(repo, "tag", "-f", "-a", token, "-m", commit_msg)
+        tagged = True
+
+    graph = build_git_worktree_graph(repo, run_codegraph=False)
+    (repo / ".git" / "tdai-git-worktree-graph.json").write_text(json.dumps(graph, indent=2), encoding="utf-8")
+    tdai_res = None
+    if not args.no_tdai:
+        tdai_res = sync_graph_to_tdai(graph, session_id=args.session_id or "")
+
+    print(json.dumps({
+        "ok": True,
+        "action": "commit",
+        "repo": str(repo),
+        "token": token,
+        "commitSha": head_sha,
+        "commitMessage": commit_msg,
+        "tag": token if tagged else None,
+        "visual": visual_rel or None,
+        "visualSha16": visual_sha[:16] if visual_sha else None,
+        "trackedFiles": file_count,
+        "tdaiSynced": bool(tdai_res and tdai_res.get("ok")),
+    }, indent=2))
+    return 0
+
+
+def cmd_sync_graph(args: argparse.Namespace) -> int:
+    repo = Path(args.repo).expanduser().resolve()
+    if not (repo / ".git").exists():
+        print(f"ERROR: {repo} is not a git repository.", file=sys.stderr)
+        return 2
+    graph = build_git_worktree_graph(repo, run_codegraph=bool(args.codegraph))
+    git_cache = repo / ".git" / "tdai-git-worktree-graph.json"
+    git_cache.write_text(json.dumps(graph, indent=2), encoding="utf-8")
+    doc_path = None
+    if args.write_doc:
+        dp = repo / "docs" / "git_worktree_graph.json"
+        dp.parent.mkdir(parents=True, exist_ok=True)
+        dp.write_text(json.dumps(graph, indent=2), encoding="utf-8")
+        doc_path = str(dp)
+    tdai_res = sync_graph_to_tdai(graph, session_id=args.session_id or "")
+    print(json.dumps({
+        "ok": True,
+        "action": "sync-graph",
+        "project": graph["project"],
+        "headSha7": graph["headSha7"],
+        "clean": graph["clean"],
+        "dirtyCount": graph["dirtyCount"],
+        "commits": graph["commitCount"],
+        "tags": len(graph["tags"]),
+        "worktrees": len(graph["worktrees"]),
+        "receipts": len(graph["reviewReceipts"]),
+        "codegraphStats": graph["codegraphStats"],
+        "docPath": doc_path,
+        "tdai": tdai_res,
+    }, indent=2))
+    return 0
+
+
+def inspect_repo(repo: Path) -> dict[str, Any]:
+    has_git = (repo / ".git").exists()
+    if not has_git:
+        return {"repo": str(repo), "ok": False, "reason": "NO_OWN_GIT_REPO"}
+    branch = run_git(repo, "rev-parse", "--abbrev-ref", "HEAD", check=False).stdout.strip()
+    dirty = [ln for ln in run_git(repo, "status", "--porcelain", check=False).stdout.splitlines() if ln.strip()]
+    commits = [ln for ln in run_git(repo, "log", "--oneline", "--decorate", "-8", check=False).stdout.splitlines() if ln.strip()]
+    tags = [ln for ln in run_git(repo, "tag", "--sort=-creatordate", check=False).stdout.splitlines() if ln.strip()][:10]
+    remotes = [ln for ln in run_git(repo, "remote", "-v", check=False).stdout.splitlines() if ln.strip()]
+    hooks_path = run_git(repo, "config", "--get", "core.hooksPath", check=False).stdout.strip()
+    has_visual = (repo / "visual" / "runtime-state.png").exists()
+    has_manifest = (repo / "CHECKPOINT_MANIFEST.md").exists()
+    has_tdai_graph = (repo / ".git" / "tdai-git-worktree-graph.json").exists()
+    return {
+        "repo": str(repo),
+        "ok": len(dirty) == 0 and len(commits) > 0,
+        "branch": branch,
+        "hooksPath": hooks_path or None,
+        "dirtyCount": len(dirty),
+        "dirtySample": dirty[:10],
+        "recentCommits": commits,
+        "tags": tags,
+        "remotes": remotes,
+        "hasManifest": has_manifest,
+        "hasVisualCheckpoint": has_visual,
+        "hasTdaiGraph": has_tdai_graph,
+    }
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    repo = Path(args.repo).expanduser().resolve()
+    print(json.dumps(inspect_repo(repo), indent=2))
+    return 0
+
+
+def cmd_audit(args: argparse.Namespace) -> int:
+    root = Path(args.root).expanduser().resolve()
+    repos = []
+    if root.exists():
+        for child in sorted(root.iterdir()):
+            if child.is_dir() and not child.name.startswith("."):
+                repos.append(inspect_repo(child))
+    clean = sum(1 for r in repos if r["ok"])
+    print(json.dumps({"root": str(root), "total": len(repos), "clean": clean, "repos": repos}, indent=2))
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="agy-checkpoint", description="Antigravity Git Checkpoint & TencentDB Worktree-Graph CLI v2.0")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_init = sub.add_parser("init", help="Initialize a canonical standalone project git repo with anti-slop hooks")
+    p_init.add_argument("project", help="Project slug (e.g. example-app)")
+    p_init.add_argument("--dir", default="", help="Optional custom directory path")
+    p_init.set_defaults(func=cmd_init)
+
+    p_com = sub.add_parser("commit", help="Create a token-named checkpoint commit + annotated tag + TencentDB graph sync")
+    p_com.add_argument("token", help="Unique hyphenated token (e.g. example_appVision-v4-W9-PendingShipApproval)")
+    p_com.add_argument("--summary", required=True, help="Concise description of milestone & state (>=12 chars)")
+    p_com.add_argument("--repo", default=".", help="Path to project git repo")
+    p_com.add_argument("--visual", default="", help="Path to live runtime PNG screenshot to archive in visual/")
+    p_com.add_argument("--brief", default="", help="Optional path to COMMIT_BRIEF.md for Hydrogen-High gated repos")
+    p_com.add_argument("--session-id", default="", help="Optional conversation ID for TencentDB CanvasGraph sync")
+    p_com.add_argument("--no-tag", action="store_true", help="Skip creating annotated git tag")
+    p_com.add_argument("--no-tdai", action="store_true", help="Skip automatic TencentDB graph sync")
+    p_com.set_defaults(func=cmd_commit)
+
+    p_sg = sub.add_parser("sync-graph", help="Index Git worktree, branches, tags, commits, receipts & AST codegraph into TencentDB")
+    p_sg.add_argument("--repo", default=".", help="Path to project git repo")
+    p_sg.add_argument("--write-doc", action="store_true", help="Also write docs/git_worktree_graph.json inside repo")
+    p_sg.add_argument("--codegraph", action="store_true", help="Run @colbymchenry/codegraph AST/call-graph index on local tree")
+    p_sg.add_argument("--session-id", default="", help="Optional conversation ID for TencentDB CanvasGraph update")
+    p_sg.set_defaults(func=cmd_sync_graph)
+
+    p_st = sub.add_parser("status", help="Inspect git checkpoint hygiene of a repo")
+    p_st.add_argument("--repo", default=".", help="Path to project git repo")
+    p_st.set_defaults(func=cmd_status)
+
+    p_au = sub.add_parser("audit", help="Audit all project repos under Antigravity/repos")
+    p_au.add_argument("--root", default=str(DEFAULT_REPOS_ROOT), help="Root repos folder")
+    p_au.set_defaults(func=cmd_audit)
+
+    args = ap.parse_args()
+    try:
+        return args.func(args)
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

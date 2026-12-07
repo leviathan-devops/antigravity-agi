@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "antigravity-intercom": {
+      "command": "python3",
+      "args": [
+        "./scripts/cross_session_intercom_mcp_server.py"
+      ]
+    }
+  }
+}

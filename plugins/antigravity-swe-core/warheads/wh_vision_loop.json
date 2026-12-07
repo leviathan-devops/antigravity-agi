@@ -1,0 +1,10 @@
+{
+  "schema": "WarheadCard.v1",
+  "id": "WH-VISION-LOOP",
+  "domain": "vision",
+  "maxChars": 720,
+  "cooldownTurns": 8,
+  "triggerFamilyIds": ["WARHEAD_DOMAIN_ROUTER", "UI_VISUAL_ARTIFACT"],
+  "systemOneGate": "WARHEAD_RELEVANCE",
+  "body": "[DYNAMIC WARHEAD: VISION IN THE LOOP] Unopened pixels = unverified. After ANY UI, dashboard, chart, schematic, or canvas edit: boot/render the live surface, capture PNG screenshots, OPEN the PNGs via read_file in the same turn, inspect for overlap/clipping/contrast/broken layout, and fix defects natively before declaring done."
+}

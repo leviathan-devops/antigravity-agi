@@ -1,0 +1,76 @@
+{
+  "mcpServers": {
+    "tdai-memory": {
+      "command": "{{PYTHON_BIN}}",
+      "args": ["{{PLUGINS_DIR}}/tencentdb-memory/scripts/tencentdb_memory_mcp_server.py"],
+      "env": {
+        "AGY_DATA_ROOT": "{{AGY_DATA_ROOT}}",
+        "AGY_WORKSPACE": "{{AGY_WORKSPACE}}"
+      }
+    },
+    "threads-manager": {
+      "command": "{{PYTHON_BIN}}",
+      "args": ["{{PLUGINS_DIR}}/jarvis-cortex/mcp/threads_mcp_server.py"],
+      "env": {
+        "AGY_THREADS_DB": "{{AGY_DATA_ROOT}}/threads/store.sqlite",
+        "AGY_THREADS_MIRROR": "{{AGY_DATA_ROOT}}/threads-mirror",
+        "AGY_DATA_ROOT": "{{AGY_DATA_ROOT}}"
+      }
+    },
+    "semantica-context": {
+      "command": "{{PYTHON_BIN}}",
+      "args": ["{{PLUGINS_DIR}}/semantica-studio/mcp/server.py"],
+      "env": {
+        "AGY_CONTEXT_GRAPHS_ROOT": "{{AGY_DATA_ROOT}}/context-graphs",
+        "AGY_DATA_ROOT": "{{AGY_DATA_ROOT}}"
+      }
+    },
+    "arsumbris": {
+      "command": "{{PYTHON_BIN}}",
+      "args": ["{{PLUGINS_DIR}}/ars-umbris-studio/mcp/arsumbris_mcp_server.py"],
+      "env": {
+        "AGY_KNOWLEDGE_GRAPHS_ROOT": "{{AGY_DATA_ROOT}}/knowledge-graphs",
+        "AGY_AU_MAILBOX": "{{AGY_DATA_ROOT}}/au-mailbox",
+        "AU_BIN": "{{HOME}}/.local/bin/au"
+      }
+    },
+    "agy-container-test": {
+      "command": "{{NODE_BIN}}",
+      "args": ["{{TOOLS_DIR}}/agy-container-test/mcp-server.mjs"],
+      "env": {
+        "AGY_DATA_ROOT": "{{AGY_DATA_ROOT}}"
+      }
+    },
+    "agent-computer": {
+      "command": "{{NODE_BIN}}",
+      "args": ["{{TOOLS_DIR}}/agent-computer/mcp/server.mjs"],
+      "env": {
+        "AGY_DATA_ROOT": "{{AGY_DATA_ROOT}}",
+        "AGY_WORKSPACE": "{{AGY_WORKSPACE}}"
+      }
+    },
+    "antigravity-ui": {
+      "command": "{{NODE_BIN}}",
+      "args": ["{{TOOLS_DIR}}/antigravity-computer-use-mcp/server.mjs"]
+    },
+    "spec-audit": {
+      "command": "{{PYTHON_BIN}}",
+      "args": ["{{TOOLS_DIR}}/spec-audit-mcp/spec_audit_mcp_server.py"],
+      "env": {
+        "BUN_BIN": "{{BUN_BIN}}",
+        "SPEC_AUDIT_SCRIPT": "{{TOOLS_DIR}}/spec-audit-mcp/spec-audit-generic.ts"
+      }
+    },
+    "ripwire": {
+      "command": "{{TOOLS_DIR}}/ripwire-mcp/ripwire_mcp_wrapper.sh",
+      "args": [],
+      "env": {
+        "RIPWIRE_BIN": "{{HOME}}/.local/bin/ripwire"
+      }
+    },
+    "graphify": {
+      "command": "{{GRAPHIFY_BIN}}",
+      "args": []
+    }
+  }
+}

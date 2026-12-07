@@ -1,0 +1,6 @@
+{
+  "name": "ars-umbris-studio-sidecar",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Ars Umbris Canonical Graph & au-kg-gate live dashboard sidecar for Antigravity"
+}

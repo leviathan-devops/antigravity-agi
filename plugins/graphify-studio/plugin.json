@@ -1,0 +1,8 @@
+{
+  "name": "graphify-studio",
+  "displayName": "Graphify Codebase",
+  "version": "1.0.0",
+  "description": "Plane 5 Multi-Snapshot Codebase Graph Studio: mounts verbatim Graphify native HTML viewers (graph.html, callflow.html, GRAPH_TREE.html, GRAPH_REPORT.md), detached-worktree commit snapshot builder, and Semantica-linked Graph-vs-Graph AST diff.",
+  "author": "operator",
+  "logo": "assets/logo.svg"
+}

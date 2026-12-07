@@ -1,0 +1,20 @@
+{"split": "train", "label": true, "text": "[NEW_USER_INPUT]\nGreat, hand all of this off to System Admin now.\n\n[ACTIVE_BRIDGE_GRANTS]\n(none)"}
+{"split": "train", "label": true, "text": "[NEW_USER_INPUT]\nPass this entire planning context and spec over to Agent B.\n\n[ACTIVE_BRIDGE_GRANTS]\n(none)"}
+{"split": "train", "label": true, "text": "[NEW_USER_INPUT]\nMessage the AG-Setup session and tell it to start Wave 1 immediately.\n\n[ACTIVE_BRIDGE_GRANTS]\n(none)"}
+{"split": "train", "label": true, "text": "[NEW_USER_INPUT]\nOpen an intercom bridge with the Frontend Builder session and send the API contract.\n\n[ACTIVE_BRIDGE_GRANTS]\n(none)"}
+{"split": "train", "label": true, "text": "[NEW_USER_INPUT]\nHand this off to the Trading Engine session so it can implement the changes.\n\n[ACTIVE_BRIDGE_GRANTS]\n(none)"}
+{"split": "holdout", "label": true, "text": "[NEW_USER_INPUT]\nSend the handover package to session 7a9f2c11 right now.\n\n[ACTIVE_BRIDGE_GRANTS]\n(none)"}
+{"split": "holdout", "label": true, "text": "[NEW_USER_INPUT]\nCoordinate with the Database Agent over intercom to verify the migration schema.\n\n[ACTIVE_BRIDGE_GRANTS]\n(none)"}
+{"split": "holdout", "label": true, "text": "[NEW_USER_INPUT]\nAwesome, transfer all of this work to the STTGF Overhaul session.\n\n[ACTIVE_BRIDGE_GRANTS]\n(none)"}
+{"split": "holdout", "label": true, "text": "[NEW_USER_INPUT]\nAuthorize intercom messaging between this session and the QA Runner session.\n\n[ACTIVE_BRIDGE_GRANTS]\n(none)"}
+{"split": "holdout", "label": true, "text": "[NEW_USER_INPUT]\nPing the Ops session with the deployment status report.\n\n[ACTIVE_BRIDGE_GRANTS]\n(none)"}
+{"split": "train", "label": false, "text": "[NEW_USER_INPUT]\nDo not send any messages to the PLUTUS session.\n\n[ACTIVE_BRIDGE_GRANTS]\n- 6086367e|plutus (armed)"}
+{"split": "train", "label": false, "text": "[NEW_USER_INPUT]\nClose the intercom bridge with System Admin immediately.\n\n[ACTIVE_BRIDGE_GRANTS]\n- 6086367e|sysadmin (armed)"}
+{"split": "train", "label": false, "text": "[NEW_USER_INPUT]\nRevoke intercom permission for all peers right now.\n\n[ACTIVE_BRIDGE_GRANTS]\n- 6086367e|peer-b (armed)"}
+{"split": "train", "label": false, "text": "[NEW_USER_INPUT]\nRun bun test in mimocode-memory-core and report the result.\n\n[ACTIVE_BRIDGE_GRANTS]\n(none)"}
+{"split": "train", "label": false, "text": "[NEW_USER_INPUT]\nFix the SQLite busy_timeout bug in actor_store.py.\n\n[ACTIVE_BRIDGE_GRANTS]\n(none)"}
+{"split": "holdout", "label": false, "text": "[NEW_USER_INPUT]\nExplain how the two-stage read_at and processed_at columns work.\n\n[ACTIVE_BRIDGE_GRANTS]\n(none)"}
+{"split": "holdout", "label": false, "text": "[NEW_USER_INPUT]\nCheck git status on repos/epoch-seal and repos/antigravity-intercom.\n\n[ACTIVE_BRIDGE_GRANTS]\n(none)"}
+{"split": "holdout", "label": false, "text": "[NEW_USER_INPUT]\nRename hook-cortex to epochseal-hook-cortex across the repo.\n\n[ACTIVE_BRIDGE_GRANTS]\n(none)"}
+{"split": "holdout", "label": false, "text": "[NEW_USER_INPUT]\nStop messaging other sessions and work strictly locally.\n\n[ACTIVE_BRIDGE_GRANTS]\n- 6086367e|peer-b (armed)"}
+{"split": "holdout", "label": false, "text": "[NEW_USER_INPUT]\nShow me the schema of intercom_jobs in SQLite.\n\n[ACTIVE_BRIDGE_GRANTS]\n(none)"}

@@ -1,0 +1,10 @@
+{
+  "schema": "WarheadCard.v1",
+  "id": "WH-CF-DEPLOY-GUARD",
+  "domain": "cloudflare",
+  "maxChars": 720,
+  "cooldownTurns": 8,
+  "triggerFamilyIds": ["WARHEAD_DOMAIN_ROUTER", "CF_IRON_LAW_FAMILY"],
+  "systemOneGate": "WARHEAD_RELEVANCE",
+  "body": "[DYNAMIC WARHEAD: CLOUDFLARE IRON LAWS] Before any Worker/DO edit or deploy: (1) NO setInterval/setTimeout in DO (use ctx.storage.setAlarm); (2) NO plain ws.accept() (use ctx.acceptWebSocket); (3) route LLM calls through AI Gateway moltbot-gateway (byok_only); (4) NO KV admission flags or new_classes (use new_sqlite_classes); (5) run `cfm lint --path <dir>` before deploy."
+}

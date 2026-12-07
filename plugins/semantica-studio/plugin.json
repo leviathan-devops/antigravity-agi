@@ -1,0 +1,8 @@
+{
+  "name": "semantica-studio",
+  "displayName": "Semantica Context",
+  "version": "1.0.0",
+  "description": "Brain 4 Durable Context Graph (Swap Cache): verbatim upstream React 19 + Sigma.js Semantica Knowledge Explorer with multi-project lazy pool, mtime auto-reload, and causal PROVISIONAL->SEALED->OVERRIDDEN lifecycle visibility.",
+  "author": "operator",
+  "logo": "assets/logo.svg"
+}

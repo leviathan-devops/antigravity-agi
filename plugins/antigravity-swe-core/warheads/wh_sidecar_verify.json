@@ -1,0 +1,10 @@
+{
+  "schema": "WarheadCard.v1",
+  "id": "WH-SIDECAR-VERIFY",
+  "domain": "sidecar",
+  "maxChars": 720,
+  "cooldownTurns": 8,
+  "triggerFamilyIds": ["WARHEAD_DOMAIN_ROUTER"],
+  "systemOneGate": "WARHEAD_RELEVANCE",
+  "body": "[DYNAMIC WARHEAD: SIDECAR VERIFY] (1) Gate 0 UPSTREAM_ORIGIN: reverse-proxy native upstream UI verbatim, NEVER substitute a custom lookalike wrapper; (2) write sidecar.json + plugin.json LAST (atomic hot-reload); (3) inject ANTIGRAVITY_SIDECAR_UI_TOKEN + Cache-Control: no-store on /; (4) prefix all CSS vars; (5) run verify-sidecar-plugin behind strict 401 gateway and open wide/narrow PNGs via read_file."
+}

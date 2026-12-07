@@ -1,0 +1,15 @@
+{
+  "name": "tencentdb-memory",
+  "displayName": "TencentDB Agent Memory (Brain-1)",
+  "version": "1.0.0",
+  "description": "Standalone Brain-1 TencentDB Agent Memory runtime: sticky multi-agent domain routing, REST output hooks (:8420/:8421), echo-stripped L0-L3 auto-capture, >8KB tool-output offloading, one-way Threads->TencentDB mirroring, and 16 tdai_* MCP tools (zero EpochSeal/Paragon coupling).",
+  "author": "operator",
+  "keywords": [
+    "tencentdb",
+    "tdai-memory",
+    "brain-1",
+    "memory",
+    "domain-router",
+    "rsi"
+  ]
+}

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+set -euo pipefail
+exec python3 "${AGY_PLUGINS_ROOT:-$HOME/.gemini/config/plugins}/jarvis-cortex/mcp/antigravity_threads.py" "$@"

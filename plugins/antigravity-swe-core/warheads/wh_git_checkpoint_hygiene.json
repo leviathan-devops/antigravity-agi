@@ -1,0 +1,10 @@
+{
+  "schema": "WarheadCard.v1",
+  "id": "WH-GIT-CHECKPOINT-HYGIENE",
+  "domain": "git_hygiene",
+  "maxChars": 720,
+  "cooldownTurns": 10,
+  "triggerFamilyIds": ["WARHEAD_DOMAIN_ROUTER"],
+  "systemOneGate": "WARHEAD_RELEVANCE",
+  "body": "[DYNAMIC WARHEAD: GIT & CHECKPOINT HYGIENE] Every substantive Antigravity project MUST live in its own clean git repo under ~/.antigravity-agi/data/repos/<project>/ (never untracked in ~/.gemini/config/plugins/). Milestones use `agy-checkpoint commit <UNIQUE-TOKEN> --summary '...' --visual <png>` (token-named commits + annotated tags, ZERO spaces, ZERO random hash slop) paired with TencentDB project KB cards (`tdai_kb_card_upsert(project='<project>')`) and user-gated Threads durable-fact sync."
+}

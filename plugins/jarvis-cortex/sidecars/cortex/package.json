@@ -1,0 +1,6 @@
+{
+  "name": "jarvis-cortex-sidecar",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Jarvis Cortex unified Two-Brain & Swarm sidecar"
+}

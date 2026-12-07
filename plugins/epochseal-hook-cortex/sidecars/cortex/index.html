@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>EpochSeal Hook Cortex</title>
+  <!--SIDECAR_TOKEN_BRIDGE-->
+  <script src="/preload.js"></script>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="app" class="hc-shell">
+    <header class="hc-topbar">
+      <div class="hc-topbar-row">
+        <div class="hc-brand">
+          <img src="/assets/logo.svg" alt="" class="hc-logo" width="22" height="22">
+          <div class="hc-brand-text">
+            <span class="hc-title">EpochSeal Hook Cortex</span>
+            <span class="hc-sub">EPOCH SEAL v6.2.2 PURE-V6 · 6-Hook Telemetry</span>
+          </div>
+          <span id="health-pill" class="hc-pill hc-pill-muted">connecting…</span>
+        </div>
+        <div class="hc-actions">
+          <input id="global-filter" class="hc-search" type="search" placeholder="Filter hooks, actors, events…" autocomplete="off">
+          <button id="btn-refresh" class="hc-btn" type="button" title="Refresh telemetry">↻</button>
+        </div>
+      </div>
+
+      <nav class="tabs hc-tabs" role="tablist" aria-label="EpochSeal Hook Cortex Views">
+        <button type="button" role="tab" class="tab active" data-tab="pipeline" aria-selected="true">
+          6-Hook Pipeline <span id="badge-pipeline" class="hc-badge">–</span>
+        </button>
+        <button type="button" role="tab" class="tab" data-tab="fsm" aria-selected="false">
+          EpochSeal v6 FSM <span id="badge-fsm" class="hc-badge">–</span>
+        </button>
+        <button type="button" role="tab" class="tab" data-tab="audit" aria-selected="false">
+          Review &amp; Audit <span id="badge-audit" class="hc-badge">–</span>
+        </button>
+        <button type="button" role="tab" class="tab" data-tab="wire" aria-selected="false">
+          Live Event Wire <span id="badge-wire" class="hc-badge">–</span>
+        </button>
+      </nav>
+    </header>
+
+    <div class="hc-workspace">
+      <main id="stage" class="hc-stage">
+        <div class="hc-empty">Loading EpochSeal Hook Cortex telemetry…</div>
+      </main>
+
+      <aside id="inspector" class="hc-inspector hidden" aria-label="Stage Inspector">
+        <div class="hc-inspector-head">
+          <span id="inspector-kicker" class="hc-kicker"></span>
+          <button id="inspector-close" class="hc-btn hc-btn-sm" type="button" title="Close">✕</button>
+        </div>
+        <h2 id="inspector-title" class="hc-inspector-title"></h2>
+        <div id="inspector-body" class="hc-inspector-body"></div>
+      </aside>
+    </div>
+  </div>
+
+  <script>
+    window.__STUDIO_BOOT_OK__ = false;
+    window.addEventListener('error', function (ev) {
+      var hp = document.getElementById('health-pill');
+      var st = document.getElementById('stage');
+      if (hp) { hp.className = 'hc-pill hc-pill-err'; hp.textContent = 'js error'; }
+      if (st && !window.__STUDIO_BOOT_OK__) {
+        st.innerHTML = '<div class="hc-empty">EpochSeal Hook Cortex error: ' + String(ev.message || ev.error || 'unknown') + '<br><button class="hc-btn" onclick="location.reload()">Retry</button></div>';
+      }
+    });
+    window.addEventListener('unhandledrejection', function (ev) {
+      var hp = document.getElementById('health-pill');
+      var st = document.getElementById('stage');
+      if (hp && hp.textContent === 'connecting…') { hp.className = 'hc-pill hc-pill-err'; hp.textContent = 'boot error'; }
+      if (st && !window.__STUDIO_BOOT_OK__) {
+        st.innerHTML = '<div class="hc-empty">EpochSeal Hook Cortex boot failed: ' + String(ev.reason || 'unknown') + '<br><button class="hc-btn" onclick="location.reload()">Retry</button></div>';
+      }
+    });
+    setTimeout(function () {
+      if (!window.__STUDIO_BOOT_OK__) {
+        var st = document.getElementById('stage');
+        if (st) {
+          st.innerHTML = '<div class="hc-empty">EpochSeal Hook Cortex timed out booting.<br><button class="hc-btn" onclick="location.reload()">Retry</button></div>';
+        }
+      }
+    }, 12000);
+  </script>
+  <script src="/app.js"></script>
+</body>
+</html>

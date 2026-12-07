@@ -1,0 +1,12 @@
+{
+  "projects": {
+    "example-app": {
+      "project": "example-app",
+      "graph_role": "authoritative"
+    },
+    "example-app-failures": {
+      "project": "example-app-failures",
+      "graph_role": "failure_postmortem"
+    }
+  }
+}

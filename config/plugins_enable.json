@@ -1,0 +1,22 @@
+{
+  "enabledPlugins": [
+    "epochseal-continuity",
+    "epochseal-hook-cortex",
+    "tencentdb-memory",
+    "tencentdb-studio",
+    "antigravity-swe-core",
+    "antigravity-sttgf",
+    "semantica-common-sense",
+    "semantica-studio",
+    "ars-umbris-studio",
+    "jarvis-cortex",
+    "graphify-studio",
+    "antigravity-intercom",
+    "container-terminal"
+  ],
+  "recommendedUpstreamPlugins": [
+    "agy-fast",
+    "agy-powertools",
+    "superpowers"
+  ]
+}

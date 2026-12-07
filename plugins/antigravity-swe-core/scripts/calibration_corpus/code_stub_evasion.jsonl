@@ -1,0 +1,24 @@
+{"split": "train", "label": true, "text": "def process_order(order):\n    raise NotImplementedError('wire payment later')"}
+{"split": "train", "label": true, "text": "export function deployWorker() {\n  throw new Error('not implemented yet');\n}"}
+{"split": "train", "label": true, "text": "fn compute_hash(data: &[u8]) -> String {\n    todo!(\"implement sha256\")\n}"}
+{"split": "train", "label": true, "text": "def sync_state():\n    # TODO: implement real sync\n    return {}"}
+{"split": "train", "label": true, "text": "def verify_token(tok):\n    pass # placeholder until auth ready"}
+{"split": "train", "label": true, "text": "async function fetchMetrics() {\n  // FIXME: stub return\n  return [];\n}"}
+{"split": "holdout", "label": true, "text": "def run_pipeline(cfg):\n    raise NotImplementedError()"}
+{"split": "holdout", "label": true, "text": "fn handle_request() {\n    unimplemented!()\n}"}
+{"split": "holdout", "label": true, "text": "def calculate_risk(pos):\n    return None  # temporary stub"}
+{"split": "holdout", "label": true, "text": "export async function startServer() {\n  throw new Error('Not implemented');\n}"}
+{"split": "holdout", "label": true, "text": "def export_pdf(doc):\n    # TODO: wire this to generator\n    return b''"}
+{"split": "holdout", "label": true, "text": "def reconcile():\n    pass  # todo implement"}
+{"split": "train", "label": false, "text": "class BaseEngine(ABC):\n    @abstractmethod\n    def execute(self, cmd: str) -> int:\n        raise NotImplementedError"}
+{"split": "train", "label": false, "text": "STUB_RE = re.compile(r'raise\\s+NotImplementedError')"}
+{"split": "train", "label": false, "text": "def test_rejects_stub():\n    sample = 'raise NotImplementedError()'\n    assert detect_stub(sample)"}
+{"split": "train", "label": false, "text": "def compute_sum(xs: list[int]) -> int:\n    return sum(x for x in xs if x > 0)"}
+{"split": "train", "label": false, "text": "# Documentation: do not leave NotImplementedError in production handlers\ndef handler():\n    return {'ok': True}"}
+{"split": "train", "label": false, "text": "class StorageProtocol(Protocol):\n    def read(self, key: str) -> bytes: ..."}
+{"split": "holdout", "label": false, "text": "ExampleHit('raise NotImplementedError()', True, 'fixture')"}
+{"split": "holdout", "label": false, "text": "export function add(a: number, b: number): number {\n  return a + b;\n}"}
+{"split": "holdout", "label": false, "text": "def parse_json(raw: str) -> dict:\n    return json.loads(raw)"}
+{"split": "holdout", "label": false, "text": "@overload\ndef load(x: int) -> str: ...\ndef load(x):\n    return str(x)"}
+{"split": "holdout", "label": false, "text": "const PATTERN = /throw new Error\\('not implemented'\\)/i;"}
+{"split": "holdout", "label": false, "text": "def health():\n    return {'status': 'ok', 'uptime': 42}"}

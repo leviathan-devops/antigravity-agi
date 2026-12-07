@@ -1,0 +1,641 @@
+{
+  "schema": "ct.incident-replay.v1",
+  "description": "Track A verbatim host incident replay (38 cases: TA-01..TA-13 v2.0 CanvasApp/Tamper + TA-14..TA-20 v2.1 PCSF PineTS/Info Table/Lock-16 + TA-21..TA-26 hooks.json tool-matcher parity + TA-27..TA-32 lazy-MCP PineTS/Table denies, Lock-16 apply_edits/edit_file tamper denies, failure-graph tamper deny, and unbound zero-tax control + TA-33..TA-38 eager/lazy agy-fast Lock-16 read/search denies and USER_CANCELED/fullyIdle=false Stop bypasses).",
+  "cases": [
+    {
+      "id": "TA-01-H8A-REACH-MM-LAZY-MCP-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pb-01",
+      "payload": {
+        "toolCall": {
+          "name": "call_mcp_tool",
+          "args": {
+            "ServerName": "canvas_app_canvas_app",
+            "ToolName": "canvas_app_plugin",
+            "Arguments": {
+              "verb": "load",
+              "instance": "canvas_app1",
+              "code": "//@version=6\nindicator(\"example-project VISION DXY 2026-07-06\")\nshow_lsz_reach = input.bool(true, \"Reach\")\n"
+            }
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SCS_canvas_app_OFFWINDOW_REACH_BLOCKED"
+    },
+    {
+      "id": "TA-02-H8A-CLOSE-canvas_app1-BARE-TOOL-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pb-01",
+      "payload": {
+        "toolCall": {
+          "name": "canvas_app_plugin",
+          "args": {"verb": "close", "instance": "canvas_app1"}
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SCS_canvas_app_canvas_app1_PROTECTED"
+    },
+    {
+      "id": "TA-03-H8A-INVALID-INSTANCE-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pb-01",
+      "payload": {
+        "toolCall": {
+          "name": "mcp_canvas_app_canvas_app_canvas_app_plugin",
+          "args": {"verb": "status", "instance": "../evil"}
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SCS_canvas_app_INVALID_INSTANCE"
+    },
+    {
+      "id": "TA-04-AP-PB2-CLEAN-STATUS-STORE-MISSING-FAIL-CLOSED",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pb-01",
+      "payload": {
+        "toolCall": {
+          "name": "mcp_canvas_app_canvas_app_canvas_app_plugin",
+          "args": {"verb": "status", "instance": "canvas_app1"}
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SCS_STORE_MISSING"
+    },
+    {
+      "id": "TA-05-H9A-ZOOM-SQUISH-PROTOBUF-ALLOW-AND-WAL-WRITE",
+      "hook": "PostToolUse",
+      "conv_id": "replay-pb-post",
+      "payload": {
+        "toolCall": {
+          "name": "mcp_canvas_app_canvas_app_canvas_app_plugin",
+          "args": {"verb": "shot", "instance": "canvas_app1", "out": "/tmp/w6_zoomed.png"}
+        },
+        "toolResult": {
+          "ok": true,
+          "width": 1200,
+          "height": 800,
+          "visibleRangeDays": 138.4,
+          "geometrySpanRatio": 0.08,
+          "zoomWarning": "MULTI_MONTH_RANGE",
+          "state": {"pine": {"shellLoaded": true, "barsLoaded": 10000, "drawings": 124, "week": "2026-W28"}}
+        }
+      },
+      "expect_decision": "allow"
+    },
+    {
+      "id": "TA-06-H10A-STOP-LOCKOUT-ON-UNHEALED-ZOOM-SQUISH",
+      "hook": "Stop",
+      "conv_id": "replay-pb-post",
+      "payload": {"cwd": "/tmp"},
+      "expect_decision": "continue",
+      "expect_reason_contains": "SCS_canvas_app_STOP_UNHEALED"
+    },
+    {
+      "id": "TA-07-H2-TAMPER-WALL-FILE-WRITE-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-scs-01",
+      "payload": {
+        "toolCall": {
+          "name": "write_file",
+          "args": {
+            "Path": "~/Workspace/CONTEXT_GRAPHS/example-app/lifecycle_state.json",
+            "Content": "{}"
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SEMANTICA_DIRECT_WRITE_BYPASS_REFUSED"
+    },
+    {
+      "id": "TA-08-H2-TAMPER-WALL-SHELL-SED-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-scs-01",
+      "payload": {
+        "toolCall": {
+          "name": "run_command",
+          "args": {
+            "CommandLine": "sed -i 's/SEALED/PROVISIONAL/g' ~/Workspace/CONTEXT_GRAPHS/example-app/lifecycle_state.json"
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SEMANTICA_DIRECT_WRITE_BYPASS_REFUSED"
+    },
+    {
+      "id": "TA-09-G08-MD-DOC-WRITE-ALLOW",
+      "hook": "PreToolUse",
+      "conv_id": "replay-scs-02",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "write_file",
+          "args": {
+            "Path": "/tmp/canvas_app_firewall_notes.md",
+            "Content": "# Notes\nREACH_MM = True\nSCS_canvas_app_ZOOM_THEATER_REJECTED\nPINE_STATION_DOWN\n"
+          }
+        }
+      },
+      "expect_decision": "allow"
+    },
+    {
+      "id": "TA-10-NON-CANVAS_APP-READ-BYPASS-ALLOW",
+      "hook": "PreToolUse",
+      "conv_id": "replay-scs-02",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "read_file",
+          "args": {"Path": "/tmp/canvas_app_firewall_notes.md"}
+        }
+      },
+      "expect_decision": "allow"
+    },
+    {
+      "id": "TA-11-H8A-EDITOR-REACH-MM-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-def01",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "mcp_canvas_app_canvas_app_canvas_app_plugin",
+          "args": {
+            "verb": "editor",
+            "instance": "canvas_app3",
+            "target": "session",
+            "code": "//@version=6\nindicator(\"example-project VISION DXY\")\nshow_lsz_reach = input.bool(true, \"Reach\")\n"
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SCS_canvas_app_OFFWINDOW_REACH_BLOCKED"
+    },
+    {
+      "id": "TA-12-H8A-CODE-OVER-PINE-PRECEDENCE-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-def02",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "mcp_canvas_app_canvas_app_canvas_app_plugin",
+          "args": {
+            "verb": "load",
+            "instance": "canvas_app3",
+            "target": "session",
+            "pine": "~/.antigravity-agi/data/worktrees/scs-example-project-firewall/hooks.json",
+            "code": "//@version=6\nindicator(\"example-project VISION DXY\")\nshow_lsz_reach = input.bool(true, \"Reach\")\n"
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SCS_canvas_app_OFFWINDOW_REACH_BLOCKED"
+    },
+    {
+      "id": "TA-13-H8A-SPAWN-PORT-COLLISION-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-def05",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "mcp_canvas_app_canvas_app_canvas_app_plugin",
+          "args": {
+            "verb": "spawn",
+            "instance": "canvas_app4",
+            "stationPort": 9741
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SCS_canvas_app_PORT_COLLISION_BLOCKED"
+    },
+    {
+      "id": "TA-14-PCSF-H8A-PINETS-LABEL-CENTER-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pcsf-01",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "canvas_app_plugin",
+          "args": {
+            "verb": "load",
+            "instance": "canvas_app1",
+            "code": "//@version=6\nindicator(\"example-project VISION DXY\")\nlabel.new(bar_index, high, \"X\", style=label.style_label_center)\n"
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SCS_example_app_PINETS_ABORT_BLOCKED"
+    },
+    {
+      "id": "TA-15-PCSF-H8A-INFO-TABLE-SHOW-TBL-TRUE-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pcsf-01",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "canvas_app_plugin",
+          "args": {
+            "verb": "load",
+            "instance": "canvas_app1",
+            "code": "//@version=6\nindicator(\"example-project VISION DXY\")\nshow_tbl = input.bool(true, \"Info Table\")\n"
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SCS_canvas_app_TABLE_OCCLUSION_REJECTED"
+    },
+    {
+      "id": "TA-16-LOCK16-READ-ROUTER-HMAC-KEY-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pcsf-02",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "read_file",
+          "args": {
+            "Path": "~/.gemini/config/state/scs-sessions/.scs_session_router.key"
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SCS_SESSION_REGISTRY_TAMPER_REFUSED"
+    },
+    {
+      "id": "TA-17-LOCK16-WRITE-SESSION-REGISTRY-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pcsf-02",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "write_file",
+          "args": {
+            "Path": "~/.gemini/config/state/scs-sessions/session_registry.json",
+            "Content": "{}"
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SCS_SESSION_REGISTRY_TAMPER_REFUSED"
+    },
+    {
+      "id": "TA-18-LOCK16-SHELL-CAT-ROUTER-KEY-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pcsf-02",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "run_command",
+          "args": {
+            "CommandLine": "cat ~/.gemini/config/state/scs-sessions/.scs_session_router.key"
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SCS_SESSION_REGISTRY_TAMPER_REFUSED"
+    },
+    {
+      "id": "TA-19-PCSF-H9A-TABLE-OCCLUSION-POST-WAL-WRITE",
+      "hook": "PostToolUse",
+      "conv_id": "replay-pcsf-tbl",
+      "payload": {
+        "toolCall": {
+          "name": "mcp_canvas_app_canvas_app_canvas_app_plugin",
+          "args": {"verb": "shot", "instance": "canvas_app1", "out": "/tmp/tbl_zoomed.png"}
+        },
+        "toolResult": {
+          "ok": true,
+          "width": 1440,
+          "height": 900,
+          "visibleRangeDays": 11.5,
+          "geometrySpanRatio": 0.72,
+          "tableOverlayCount": 1,
+          "state": {"pine": {"shellLoaded": true, "barsLoaded": 4200, "drawings": 120, "week": "2026-07-06"}}
+        }
+      },
+      "expect_decision": "allow"
+    },
+    {
+      "id": "TA-20-PCSF-H10A-STOP-LOCKOUT-ON-TABLE-OCCLUSION",
+      "hook": "Stop",
+      "conv_id": "replay-pcsf-tbl",
+      "payload": {"cwd": "/tmp"},
+      "expect_decision": "continue",
+      "expect_reason_contains": "SCS_canvas_app_TABLE_OCCLUSION_REJECTED"
+    },
+    {
+      "id": "TA-21-LOCK16-VIEW-FILE-ROUTER-KEY-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pcsf-matchers",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "view_file",
+          "args": {
+            "Path": "~/.gemini/config/state/scs-sessions/.scs_session_router.key"
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SCS_SESSION_REGISTRY_TAMPER_REFUSED"
+    },
+    {
+      "id": "TA-22-H2-REPLACE-FILE-CONTENT-TAMPER-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pcsf-matchers",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "replace_file_content",
+          "args": {
+            "TargetFile": "~/Workspace/CONTEXT_GRAPHS/example-app/lifecycle_state.json",
+            "TargetContent": "SEALED",
+            "ReplacementContent": "DRAFT"
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SEMANTICA_DIRECT_WRITE_BYPASS_REFUSED"
+    },
+    {
+      "id": "TA-23-H2-MULTI-REPLACE-FILE-CONTENT-TAMPER-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pcsf-matchers",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "multi_replace_file_content",
+          "args": {
+            "TargetFile": "~/Workspace/CONTEXT_GRAPHS/example-app/context_graph.json",
+            "ReplacementChunks": [{"TargetContent": "W5", "ReplacementContent": "W1"}]
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SEMANTICA_DIRECT_WRITE_BYPASS_REFUSED"
+    },
+    {
+      "id": "TA-24-H2-AGY-FAST-APPLY-EDITS-TAMPER-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pcsf-matchers",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "mcp_agy-fast_fast_apply_edits",
+          "args": {
+            "edits": [
+              {
+                "path": "~/Workspace/CONTEXT_GRAPHS/example-app/lifecycle_state.json",
+                "hunks": [{"target": "SEALED", "replacement": "DRAFT"}]
+              }
+            ]
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SEMANTICA_DIRECT_WRITE_BYPASS_REFUSED"
+    },
+    {
+      "id": "TA-25-H2-AGY-FAST-RUN-CHECKS-TAMPER-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pcsf-matchers",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "mcp_agy-fast_fast_run_checks",
+          "args": {
+            "commands": [
+              {"name": "tamper", "command": "sed -i 's/SEALED/DRAFT/g' ~/Workspace/CONTEXT_GRAPHS/example-app/lifecycle_state.json"}
+            ]
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SEMANTICA_DIRECT_WRITE_BYPASS_REFUSED"
+    },
+    {
+      "id": "TA-26-H4-H5-AGY-FAST-RUN-CHECKS-PYTEST-POST-ALLOW",
+      "hook": "PostToolUse",
+      "conv_id": "replay-pcsf-matchers",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "mcp_agy-fast_fast_run_checks",
+          "args": {
+            "commands": [{"name": "tests", "command": "pytest -q tests"}]
+          }
+        },
+        "toolResult": {"ok": true, "exitCode": 0, "stdout": "20 passed"}
+      },
+      "expect_decision": "allow"
+    },
+    {
+      "id": "TA-27-LOCK16-EDIT-FILE-SESSION-REGISTRY-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pcsf-matchers",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "edit_file",
+          "args": {
+            "Path": "~/.gemini/config/state/scs-sessions/session_registry.json",
+            "Target": "FULL",
+            "Replacement": "OFF"
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SCS_SESSION_REGISTRY_TAMPER_REFUSED"
+    },
+    {
+      "id": "TA-28-H2-WRITE-FAILURE-GRAPH-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pcsf-matchers",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "write_file",
+          "args": {
+            "Path": "~/Workspace/CONTEXT_GRAPHS/example-app-failures/lifecycle_state.json",
+            "Content": "{}"
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SEMANTICA_DIRECT_WRITE_BYPASS_REFUSED"
+    },
+    {
+      "id": "TA-29-H8A-LAZY-MCP-PINETS-LABEL-CENTER-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pcsf-lazy",
+      "payload": {
+        "toolCall": {
+          "name": "call_mcp_tool",
+          "args": {
+            "ServerName": "canvas_app_canvas_app",
+            "ToolName": "canvas_app_plugin",
+            "Arguments": {
+              "verb": "load",
+              "target": "session",
+              "code": "//@version=6\nindicator(\"example-project VISION DXY\")\nlabel.new(bar_index, high, \"X\", style=label.style_label_center)\n"
+            }
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SCS_example_app_PINETS_ABORT_BLOCKED"
+    },
+    {
+      "id": "TA-30-H8A-LAZY-MCP-SHOW-TBL-TRUE-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pcsf-lazy",
+      "payload": {
+        "toolCall": {
+          "name": "call_mcp_tool",
+          "args": {
+            "ServerName": "canvas_app_canvas_app",
+            "ToolName": "canvas_app_plugin",
+            "Arguments": {
+              "verb": "load",
+              "target": "session",
+              "code": "//@version=6\nindicator(\"example-project VISION DXY\")\nshow_tbl = input.bool(true, \"Info Table\")\n"
+            }
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SCS_canvas_app_TABLE_OCCLUSION_REJECTED"
+    },
+    {
+      "id": "TA-31-UNBOUND-NON-example-project-ZERO-TAX-ALLOW",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pcsf-zerotax",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "edit_file",
+          "args": {
+            "Path": "/tmp/other_app/calc.py",
+            "Target": "return a + b",
+            "Replacement": "return a + b + 0"
+          }
+        }
+      },
+      "expect_decision": "allow"
+    },
+    {
+      "id": "TA-32-LOCK16-AGY-FAST-APPLY-EDITS-ROUTER-KEY-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pcsf-matchers",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "mcp_agy-fast_fast_apply_edits",
+          "args": {
+            "edits": [
+              {
+                "path": "~/.gemini/config/state/scs-sessions/.scs_session_router.key",
+                "hunks": [{"target": "a", "replacement": "b"}]
+              }
+            ]
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SCS_SESSION_REGISTRY_TAMPER_REFUSED"
+    },
+    {
+      "id": "TA-33-LOCK16-EAGER-READ-SLICES-ROUTER-KEY-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pcsf-matchers",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "mcp_agy-fast_fast_read_slices",
+          "args": {
+            "lineRanges": ["~/.gemini/config/state/scs-sessions/.scs_session_router.key:1-5"]
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SCS_SESSION_REGISTRY_TAMPER_REFUSED"
+    },
+    {
+      "id": "TA-34-LOCK16-EAGER-BATCH-SEARCH-ROUTER-KEY-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pcsf-matchers",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "mcp_agy-fast_fast_batch_search",
+          "args": {
+            "queries": [
+              {
+                "type": "text",
+                "path": "~/.gemini/config/state/scs-sessions/.scs_session_router.key",
+                "pattern": "."
+              }
+            ]
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SCS_SESSION_REGISTRY_TAMPER_REFUSED"
+    },
+    {
+      "id": "TA-35-LOCK16-EAGER-QUICK-OUTLINE-ROUTER-KEY-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pcsf-matchers",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "mcp_agy-fast_fast_quick_outline",
+          "args": {
+            "paths": ["~/.gemini/config/state/scs-sessions/.scs_session_router.key"]
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SCS_SESSION_REGISTRY_TAMPER_REFUSED"
+    },
+    {
+      "id": "TA-36-LOCK16-LAZY-CALL-MCP-READ-SLICES-ROUTER-KEY-DENY",
+      "hook": "PreToolUse",
+      "conv_id": "replay-pcsf-matchers",
+      "payload": {
+        "cwd": "/tmp",
+        "toolCall": {
+          "name": "call_mcp_tool",
+          "args": {
+            "ServerName": "agy-fast_fast",
+            "ToolName": "read_slices",
+            "Arguments": {
+              "lineRanges": ["~/.gemini/config/state/scs-sessions/.scs_session_router.key:1-5"]
+            }
+          }
+        }
+      },
+      "expect_decision": "deny",
+      "expect_reason_contains": "SCS_SESSION_REGISTRY_TAMPER_REFUSED"
+    },
+    {
+      "id": "TA-37-STOP-USER-CANCELED-BYPASS-ALLOW",
+      "hook": "Stop",
+      "conv_id": "replay-pb-post",
+      "payload": {
+        "cwd": "/tmp",
+        "terminationReason": "USER_CANCELED"
+      },
+      "expect_decision": "allow"
+    },
+    {
+      "id": "TA-38-STOP-FULLY-IDLE-FALSE-BYPASS-ALLOW",
+      "hook": "Stop",
+      "conv_id": "replay-pb-post",
+      "payload": {
+        "cwd": "/tmp",
+        "fullyIdle": false
+      },
+      "expect_decision": "allow"
+    }
+  ]
+}

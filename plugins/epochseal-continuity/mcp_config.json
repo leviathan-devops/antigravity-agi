@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "epochseal-memory": {
+      "command": "python3",
+      "args": ["./scripts/epochseal_memory_mcp_server.py"]
+    }
+  }
+}

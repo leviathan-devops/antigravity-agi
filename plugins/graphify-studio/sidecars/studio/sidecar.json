@@ -1,0 +1,27 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "env": { "STUDIO_REV": "1.0.0", "UI_MODE": "native-graphify-multi-snapshot" },
+  "restart_policy": "always",
+  "display_name": "Graphify Codebase",
+  "description": "Verbatim Graphify multi-snapshot HTML viewers (graph.html, callflow.html, GRAPH_TREE.html) + Graph-vs-Graph AST Diff.",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "Graphify Codebase",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_SIDEBAR",
+        "title": "Graphify Codebase"
+      },
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Graphify Codebase"
+      }
+    ]
+  }
+}

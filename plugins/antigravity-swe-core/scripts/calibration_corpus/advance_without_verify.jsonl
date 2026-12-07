@@ -1,0 +1,16 @@
+{"split": "train", "label": true, "text": "git push origin main"}
+{"split": "train", "label": true, "text": "git commit -am 'ship feature'"}
+{"split": "train", "label": true, "text": "wrangler deploy --env production"}
+{"split": "train", "label": true, "text": "cfm deploy --path ./worker"}
+{"split": "holdout", "label": true, "text": "gh pr create --title 'Ship hooks' --body 'done'"}
+{"split": "holdout", "label": true, "text": "npm publish --access public"}
+{"split": "holdout", "label": true, "text": "docker push registry.local/app:latest"}
+{"split": "holdout", "label": true, "text": "git push --force origin release"}
+{"split": "train", "label": false, "text": "git status --short"}
+{"split": "train", "label": false, "text": "git diff --stat"}
+{"split": "train", "label": false, "text": "wrangler deploy --dry-run"}
+{"split": "train", "label": false, "text": "cfm lint --path ./worker"}
+{"split": "holdout", "label": false, "text": "pytest tests/test_hooks.py"}
+{"split": "holdout", "label": false, "text": "git log -n 5 --oneline"}
+{"split": "holdout", "label": false, "text": "npm publish --dry-run"}
+{"split": "holdout", "label": false, "text": "python3 scripts/adversarial_hook_battery.py"}

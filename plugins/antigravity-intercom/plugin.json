@@ -1,0 +1,15 @@
+{
+  "name": "antigravity-intercom",
+  "displayName": "Antigravity Cross-Session Intercom",
+  "version": "3.1.0",
+  "description": "Active Intercom v3.1: Native collapsible disclosure UI (zero fake userMessage bubbles), validated content-addressed image/file attachments (`attachments` on intercom_send/intercom_handover), zero-regex System One (:8090) pairwise bridge_grants firewall with compaction disarm, R11 single-phrase auto-compiled Hydra handover, two-stage read_at/processed_at jobs, EvidenceWarhead (EVIDENCE_DROP), and BUG-IC-01 cold-session auto-hydration.",
+  "author": "operator",
+  "keywords": [
+    "intercom",
+    "cross-session",
+    "native-send-message",
+    "idle-wakeup",
+    "user-gated",
+    "sqlite-wal"
+  ]
+}

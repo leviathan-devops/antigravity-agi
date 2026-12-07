@@ -1,0 +1,357 @@
+{
+  "version": "2.0.0",
+  "comment": "THE ACTION TABLE (blueprint 7B/7D). The CLI is the only implementation; the OMP extension and the MCP server read this table to translate a tool call into CLI argv and add nothing else. A new action is one row here plus its case in core/cli.sh.",
+  "params": {
+    "id": {
+      "type": "string",
+      "description": "the instance id. OPTIONAL: omit it and the verb acts on YOUR session's only instance; shell_up with no id allocates one for your session. An id owned by another session is refused (SESSION_FOREIGN)."
+    },
+    "adapter": {
+      "type": "string",
+      "description": "force a surface adapter (see adapters/order); it must be available or the call is REFUSED ADAPTER_UNAVAILABLE"
+    },
+    "size": {
+      "type": "string",
+      "description": "WxH of the instance's screen, e.g. 1626x931"
+    },
+    "win": {
+      "type": "string",
+      "description": "an X window id on the instance's display"
+    },
+    "title": {
+      "type": "string",
+      "description": "a regex matched against window names to bind a window"
+    },
+    "x": {
+      "type": "number",
+      "description": "x: window-relative pixels (X path) or page CSS pixels (CDP path)"
+    },
+    "y": {
+      "type": "number",
+      "description": "y, as x"
+    },
+    "button": {
+      "type": "number",
+      "description": "mouse button, 1 left / 2 middle / 3 right"
+    },
+    "text": {
+      "type": "string",
+      "description": "text to type or send"
+    },
+    "key": {
+      "type": "string",
+      "description": "a key name (xdotool keysym, or a CDP chord such as ctrl+a); for state_get/state_put, the row key"
+    },
+    "value": {
+      "type": "string",
+      "description": "the row value for state_put"
+    },
+    "db": {
+      "type": "string",
+      "description": "an explicit db path for state_put; it must be inside the instance root or the call is REFUSED SCOPE_VIOLATION"
+    },
+    "cmd": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "argv of the program to launch, one element per argument"
+    },
+    "cdp": {
+      "type": "number",
+      "description": "a Chrome DevTools port: drive a browser in-process instead of through X"
+    },
+    "out": {
+      "type": "string",
+      "description": "a file path for the screenshot"
+    },
+    "lines": {
+      "type": "number",
+      "description": "how many scrollback lines terminal_read returns"
+    },
+    "name": {
+      "type": "string",
+      "description": "an application name for app_install/app_launch"
+    },
+    "all": {
+      "type": "boolean",
+      "description": "shell_down: every instance"
+    },
+    "orphans": {
+      "type": "boolean",
+      "description": "shell_down: only compositors the registry lost"
+    },
+    "default": {
+      "type": "boolean",
+      "description": "app_install: make this the instance's default application"
+    },
+    "no_enter": {
+      "type": "boolean",
+      "description": "terminal_send: do not press Enter"
+    },
+    "json": {
+      "type": "boolean",
+      "description": "doctor: machine-readable output"
+    },
+    "confirm": {
+      "type": "boolean",
+      "description": "view: REQUIRED - set only when the operator asked to see the instance; view raises a window on their screen"
+    },
+    "section": {
+      "type": "string",
+      "description": "screenshot/shot/look: capture only a SECTION of the page, located from the page's own layout - chart (the whole chart workspace) or plot (the plotting area). Needs a browser (CDP) instance."
+    }
+  },
+  "actions": {
+    "probe": {
+      "argv": [
+        "probe"
+      ],
+      "flags": []
+    },
+    "doctor": {
+      "argv": [
+        "doctor"
+      ],
+      "flags": [
+        "json"
+      ]
+    },
+    "shell_up": {
+      "argv": [
+        "shell",
+        "up"
+      ],
+      "flags": [
+        "id",
+        "adapter",
+        "size"
+      ]
+    },
+    "shell_down": {
+      "argv": [
+        "shell",
+        "down"
+      ],
+      "flags": [
+        "id",
+        "all",
+        "orphans"
+      ]
+    },
+    "shell_spawn": {
+      "argv": [
+        "shell",
+        "spawn"
+      ],
+      "flags": [
+        "id",
+        "cdp"
+      ],
+      "tail": "cmd"
+    },
+    "shell_list": {
+      "argv": [
+        "shell",
+        "list"
+      ],
+      "flags": []
+    },
+    "displays": {
+      "argv": [
+        "displays"
+      ],
+      "flags": []
+    },
+    "focus": {
+      "argv": [
+        "focus"
+      ],
+      "flags": [
+        "id",
+        "title",
+        "win"
+      ]
+    },
+    "screenshot": {
+      "argv": [
+        "screenshot"
+      ],
+      "flags": [
+        "cdp",
+        "id",
+        "out",
+        "section",
+        "win"
+      ]
+    },
+    "click": {
+      "argv": [
+        "click"
+      ],
+      "flags": [
+        "id",
+        "x",
+        "y",
+        "button",
+        "cdp",
+        "win"
+      ]
+    },
+    "type": {
+      "argv": [
+        "type"
+      ],
+      "flags": [
+        "id",
+        "text",
+        "cdp",
+        "win"
+      ]
+    },
+    "key": {
+      "argv": [
+        "key"
+      ],
+      "flags": [
+        "id",
+        "key",
+        "cdp",
+        "win"
+      ]
+    },
+    "terminal_send": {
+      "argv": [
+        "terminal",
+        "send"
+      ],
+      "flags": [
+        "id",
+        "text",
+        "no_enter"
+      ]
+    },
+    "terminal_read": {
+      "argv": [
+        "terminal",
+        "read"
+      ],
+      "flags": [
+        "id",
+        "lines"
+      ]
+    },
+    "state_get": {
+      "argv": [
+        "state",
+        "get"
+      ],
+      "flags": [
+        "id",
+        "key"
+      ]
+    },
+    "state_put": {
+      "argv": [
+        "state",
+        "put"
+      ],
+      "flags": [
+        "id",
+        "key",
+        "value",
+        "db"
+      ]
+    },
+    "state_battery": {
+      "argv": [
+        "state",
+        "battery"
+      ],
+      "flags": []
+    },
+    "app_install": {
+      "argv": [
+        "app",
+        "install"
+      ],
+      "flags": [
+        "id",
+        "name",
+        "default"
+      ],
+      "tail": "cmd"
+    },
+    "app_launch": {
+      "argv": [
+        "app",
+        "launch"
+      ],
+      "flags": [
+        "id",
+        "name"
+      ]
+    },
+    "view": {
+      "argv": [
+        "view"
+      ],
+      "flags": [
+        "id",
+        "confirm"
+      ]
+    },
+    "activate": {
+      "argv": [
+        "activate"
+      ],
+      "flags": []
+    },
+    "instance_claim": {
+      "argv": [
+        "instance",
+        "claim"
+      ],
+      "flags": [
+        "id"
+      ]
+    },
+    "instance_list": {
+      "argv": [
+        "instance",
+        "list"
+      ],
+      "flags": []
+    },
+    "instance_release": {
+      "argv": [
+        "instance",
+        "release"
+      ],
+      "flags": [
+        "id"
+      ]
+    },
+    "instance_check": {
+      "argv": [
+        "instance",
+        "check"
+      ],
+      "flags": [
+        "id"
+      ]
+    },
+    "look": {
+      "argv": [
+        "look"
+      ],
+      "flags": [
+        "cdp",
+        "id",
+        "out",
+        "section",
+        "win"
+      ]
+    }
+  }
+}

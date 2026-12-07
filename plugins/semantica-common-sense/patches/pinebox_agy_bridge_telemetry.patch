@@ -1,0 +1,58 @@
+--- a/sidecars/pinebox/agy-bridge.js
++++ b/sidecars/pinebox/agy-bridge.js
+@@ -287,6 +287,29 @@
+         /* non-fatal */
+       }
+ 
++      // Exact live geometry span telemetry for Brain-4 Semantica H9a Zoom Theater Firewall
++      const liveState = getLiveState();
++      const pLive = getPineShell();
++      const pRaw = (pLive && typeof pLive.state === 'function') ? (() => { try { return pLive.state(); } catch { return null; } })() : null;
++      const ext = pRaw && pRaw.lastVision && pRaw.lastVision.extent ? pRaw.lastVision.extent : null;
++      let geometrySpanRatio = null;
++      if (
++        finalRange && Number.isFinite(finalRange.from) && Number.isFinite(finalRange.to) &&
++        finalRange.to > finalRange.from &&
++        ext && Number.isFinite(ext.minTime) && Number.isFinite(ext.maxTime) && ext.maxTime > ext.minTime
++      ) {
++        const ratio = (ext.maxTime - ext.minTime) / (finalRange.to - finalRange.from);
++        geometrySpanRatio = Number(Math.max(0, Math.min(1, ratio)).toFixed(3));
++      }
++      const focusBtn = document.querySelector('button.pine-lay-focus');
++      const focusModeActive = Boolean(
++        focusBtn && (focusBtn.getAttribute('aria-pressed') === 'true' || focusBtn.classList.contains('is-on'))
++      );
++      const statusBlob = `${(pRaw && pRaw.status) || ''} ${(pRaw && pRaw.railState) || ''}`;
++      const errMatch = statusBlob.match(/\b(PINE_STATION_DOWN|PINE_STATION_SLOW|PINE_SHELL_NOT_LOADED)\b/);
++      const stationError = errMatch ? errMatch[1] : null;
++      const geometryOffscreen = Boolean(ext && ext.offscreen === true);
++
+       const dataUrl = renderer.screenshot();
+       if (!dataUrl || typeof dataUrl !== 'string') {
+         return { ok: false, error: 'VELA_SCREENSHOT_EMPTY', tab: ctx.tab, rescuedFromCollapsed: needRescue };
+@@ -301,11 +324,15 @@
+         visibleRangeDays,
+         visibleRealBars,
+         yFillRatio,
++        geometrySpanRatio,
++        geometryOffscreen,
++        focusModeActive,
++        stationError,
+         zoomWarning: (ctx.tab === 'pine' && visibleRangeDays !== null && visibleRangeDays > 21) ? 'MULTI_MONTH_RANGE' : null,
+         captureMode: needRescue ? 'live-vela-collapsed-rescue' : 'live-vela-renderer',
+         rescuedFromCollapsed: needRescue,
+         pngBase64,
+-        state: getLiveState(),
++        state: liveState,
+       };
+     } catch (e) {
+       return { ok: false, error: 'VELA_SCREENSHOT_ERROR', detail: String(e && e.message ? e.message : e) };
+@@ -372,6 +399,8 @@
+         drawings: pState ? pState.drawings : null,
+         lastRun: pState ? pState.lastRun : null,
+         status: pState ? pState.status : null,
++        railState: pState ? (pState.railState || null) : null,
++        extent: (pState && pState.lastVision && pState.lastVision.extent) ? pState.lastVision.extent : null,
+       },
+       backtest: {
+         roomLoaded: Boolean(R),

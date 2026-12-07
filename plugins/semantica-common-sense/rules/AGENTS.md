@@ -1,0 +1,7 @@
+# Semantica Common Sense — Brain-4 Operational Rules
+
+1. **Brain 4 is an active immune system, never passive storage:** Before editing any symbol bound to a `SEALED` `W5` decision, read the constraint surfaced by `semantica-common-sense` (`H1` boot banner / `H3` edit guard) or query `semantica_query_decisions(project=...)`.
+2. **Never tamper with `CONTEXT_GRAPHS/` on disk:** All writes to `context_graph.json`, `lifecycle_state.json`, `_registry.json`, and `_invariants_index.json` MUST go through `semantica_*` MCP tools (`H2` blocks raw file/shell mutations).
+3. **Never silently weaken a `SEALED` invariant:** If empirical evidence proves a `SEALED` decision should change, record a formal `semantica_override_decision(project=..., target_decision_id=..., evidence_refs=[...])` with concrete file/test proof — never bypass or strip the invariant.
+4. **Record real architectural choices (`PROVISIONAL`), never slop:** When fixing a root cause, changing a calibrated constant, or rejecting an alternative, call `semantica_record_decision(project=..., bound_symbols=[...], invariant_expr=..., evidence_refs=[...])`. `Stop` (`H7`) audits and atomically seals grounded `PROVISIONAL` decisions via System One Paragon (`:8090`).
+5. **Loud failure over fallback slop:** Any `SCS_STORE_CORRUPT`, `SCS_STOP_JUDGE_UNAVAILABLE`, `SEMANTICA_INVARIANT_BLOCKED`, or `SEMANTICA_DIRECT_WRITE_BYPASS_REFUSED` token is a hard stop — fix the mechanism, never route around it.

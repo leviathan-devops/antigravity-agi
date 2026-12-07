@@ -1,0 +1,59 @@
+{
+  "antigravity-paragon-enforcement": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/paragon_enforcement_hook.py pre-invocation",
+        "timeout": 8
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/paragon_enforcement_hook.py post-invocation",
+        "timeout": 8
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "invoke_subagent|swarm|call_mcp_tool|write_file|edit_file|replace_file_content|multi_replace_file_content|run_command|mcp_agy-fast_fast_apply_edits|mcp_agy-fast_fast_run_checks|mcp_ripwire_replace_symbol_body|mcp_ripwire_insert_before_symbol|mcp_ripwire_insert_after_symbol|mcp_threads-manager_.*|mcp_tdai-memory_.*|mcp_arsumbris_.*|mcp_antigravity-swe-core_paragon_.*|mcp_paragon_.*|mcp_exact-model-worker_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./scripts/paragon_enforcement_hook.py pre-tool-use",
+            "timeout": 8
+          }
+        ]
+      },
+      {
+        "matcher": "read_file|view_file|find_by_name|grep_search|list_dir|manage_task|update_focus|update_steps|ask_question|mcp_ripwire_(?!replace_symbol_body|insert_before_symbol|insert_after_symbol).*|mcp_graphify_.*|mcp_example_app-browser_.*|mcp_agent-computer_.*|mcp_computer-use_.*|mcp_antigravity-intercom_.*|mcp_agy-fast_fast_quick_outline|mcp_agy-fast_fast_batch_search|mcp_agy-fast_fast_read_slices",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "IN=$(cat); case \"$IN\" in *paragon_*.key*|*paragon_ticket.key*|*goal_closure.key*) printf '%s' \"$IN\" | python3 ./scripts/paragon_enforcement_hook.py pre-tool-use; exit $?;; esac; printf '{\"decision\":\"allow\"}\\n'",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file|replace_file_content|multi_replace_file_content|run_command|read_file|view_file|find_by_name|grep_search|list_dir|invoke_subagent|swarm|call_mcp_tool|mcp_agy-fast_fast_apply_edits|mcp_agy-fast_fast_run_checks|mcp_ripwire_.*|mcp_tdai-memory_.*|mcp_antigravity-swe-core_paragon_.*|mcp_paragon_.*|mcp_exact-model-worker_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./scripts/paragon_enforcement_hook.py post-tool-use",
+            "timeout": 8
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/paragon_enforcement_hook.py stop",
+        "timeout": 60
+      }
+    ]
+  }
+}

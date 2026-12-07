@@ -1,0 +1,56 @@
+{
+  "tencentdb-memory": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/tencentdb_memory_hook.py session-start",
+        "timeout": 6
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/tencentdb_memory_hook.py pre-invocation",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "call_mcp_tool|mcp_tdai-memory_tdai_checkpoint|mcp_tdai-memory_tdai_store_fact|mcp_threads-manager_threads_persist_durable_facts",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "IN=$(cat); case \"$IN\" in *tdai_checkpoint*|*tdai_store_fact*|*threads_persist_durable_facts*) printf '%s' \"$IN\" | python3 ./scripts/tencentdb_memory_hook.py pre-tool-use;; *) printf '{\"decision\":\"allow\"}\\n';; esac",
+            "timeout": 4
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file|replace_file_content|multi_replace_file_content|run_command|read_file|view_file|call_mcp_tool|mcp_tdai-memory_.*|mcp_threads-manager_.*|mcp_agy-fast_fast_apply_edits|mcp_agy-fast_fast_run_checks|mcp_ripwire_replace_symbol_body|mcp_ripwire_insert_before_symbol|mcp_ripwire_insert_after_symbol",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./scripts/tencentdb_memory_hook.py post-tool-use",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/tencentdb_memory_hook.py post-invocation",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/tencentdb_memory_hook.py stop",
+        "timeout": 10
+      }
+    ]
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "env": { "STUDIO_REV": "2.2.0", "UI_MODE": "upstream-proxy" },
+  "restart_policy": "always",
+  "display_name": "TencentDB Memory Hub",
+  "description": "Verbatim upstream TencentDB Agent Memory Hub (MemoryPanel React + Sigma/Graphology UI).",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "TencentDB Memory Hub",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_SIDEBAR",
+        "title": "TencentDB Memory Hub"
+      },
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "TencentDB Memory Hub"
+      }
+    ]
+  }
+}

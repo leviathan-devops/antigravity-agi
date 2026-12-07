@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""paragon-ctl — Out-of-band host CLI for Antigravity LASME + System One Hook Kernel v2 (EpochSeal v6.0).
+
+Lives outside the Antigravity tool loop to guarantee a zero-lockout kill switch (`paragon-ctl dial OFF`)
+and an out-of-band plugin ownership recovery escape hatch (`paragon-ctl claim-owner <new-session-id>`).
+
+Commands:
+  status                         Show live dial, :8090 health, calibration arming, actor/triad/nudge telemetry
+  dial <MODE>                    Atomically switch mode (OFF | OBSERVE | STEER | FULL)
+  claim-owner <SESSION_ID>       Out-of-band HMAC-sealed transfer of plugin_ownership_lock.json to <SESSION_ID>
+  owner-status                   Inspect plugin_ownership_lock.json owner, HMAC validity, and protected roots
+  triads [--limit N]             Inspect newest EvidenceTriad rows from verify_gate.sqlite
+  nudges [--limit N]             Inspect Smart Memory Nudge telemetry & dumb-floor retirement readiness
+  health                         Probe :8090 System One + :8420 TencentDB + verify_gate.sqlite integrity
+"""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import sys
+import urllib.request
+from pathlib import Path
+
+SCRIPTS_DIR = Path(
+    os.environ.get(
+        "AGY_SWE_SCRIPTS_DIR",
+        str(Path.home() / ".gemini/config/plugins/antigravity-swe-core/scripts"),
+    )
+)
+if not (SCRIPTS_DIR / "actor_store.py").exists():
+    # Fallback to co-located script directory (e.g., when invoked directly from repo)
+    SCRIPTS_DIR = Path(__file__).resolve().parent
+
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+from actor_store import VALID_DIAL_MODES, load_calibration, load_dial, open_db, save_dial  # noqa: E402
+from paragon_plugin_owner_lock import (  # noqa: E402
+    load_owner_lock,
+    resolve_owner_lock_path,
+    save_owner_lock,
+)
+from system_one_judge import health_check  # noqa: E402
+
+
+def _probe_sqlite_counts(db_path: Path, tables: list[str]) -> dict[str, int | bool]:
+    res: dict[str, int | bool] = {"exists": db_path.is_file()}
+    if not db_path.is_file():
+        return res
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.5)
+        try:
+            for tbl in tables:
+                try:
+                    res[tbl] = int(con.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
+                except Exception:
+                    res[tbl] = -1
+        finally:
+            con.close()
+    except Exception:
+        res["error"] = True
+    return res
+
+
+def cmd_health() -> int:
+    s1 = health_check(timeout_sec=2.0)
+    tdai_ok = False
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8420/health", timeout=2.0) as r:
+            tdai_ok = r.status == 200
+    except Exception:
+        tdai_ok = False
+    con = open_db()
+    try:
+        triads = con.execute("SELECT COUNT(*) FROM paragon_triads").fetchone()[0]
+        actors = con.execute("SELECT COUNT(*) FROM paragon_actor").fetchone()[0]
+        nudges = con.execute("SELECT COUNT(*) FROM memory_nudges").fetchone()[0]
+    finally:
+        con.close()
+    state_dir = Path(os.environ.get("AGY_STATE_DIR", "~/.gemini/config/state")).expanduser()
+    epoch_db = Path(os.environ.get("AGY_EPOCH_CONTINUITY_DB", str(state_dir / "epoch_continuity.sqlite"))).expanduser()
+    tdai_db = Path(os.environ.get("AGY_TENCENTDB_RUNTIME_DB", str(state_dir / "tencentdb_runtime.sqlite"))).expanduser()
+    lock_data, lock_status = load_owner_lock()
+    out = {
+        "ok": bool(s1.get("ok")) and tdai_ok,
+        "system_one_8090": s1,
+        "tencentdb_8420_ok": tdai_ok,
+        "dial": load_dial(),
+        "owner_lock": {
+            "status": lock_status,
+            "owner_session_id": (lock_data or {}).get("owner_session_id", ""),
+        },
+        "db_counts": {
+            "verify_gate": {"actors": actors, "triads": triads, "memory_nudges": nudges},
+            "epoch_continuity": _probe_sqlite_counts(
+                epoch_db, ["epoch_ledger", "active_pins", "epoch_seal_cards", "delta_staging_ring"]
+            ),
+            "tencentdb_runtime": _probe_sqlite_counts(
+                tdai_db, ["session_domain_anchor", "domain_repo_sessions", "tdai_clean_prompt_cache", "tdai_output_retry_wal"]
+            ),
+        },
+    }
+    print(json.dumps(out, indent=2))
+    return 0 if out["ok"] else 1
+
+
+def cmd_status() -> int:
+    dial = load_dial()
+    cal = load_calibration()
+    s1 = health_check(timeout_sec=2.0)
+    lock_data, lock_status = load_owner_lock()
+    con = open_db()
+    try:
+        triad_cnt = con.execute("SELECT COUNT(*) FROM paragon_triads").fetchone()[0]
+        unavail_cnt = con.execute("SELECT COUNT(*) FROM paragon_triads WHERE judge_status='UNAVAILABLE'").fetchone()[0]
+        nudge_sent = con.execute("SELECT COUNT(*) FROM memory_nudges WHERE nudge_emitted=1").fetchone()[0]
+        nudge_acc = con.execute("SELECT COUNT(*) FROM memory_nudges WHERE nudge_emitted=1 AND accepted_ts > 0").fetchone()[0]
+        dumb_fires = con.execute("SELECT COALESCE(SUM(dumb_floor_fires), 0) FROM memory_cursor").fetchone()[0]
+    finally:
+        con.close()
+    gates = cal.get("gates") or {}
+    armed_gates = [k for k, v in gates.items() if isinstance(v, dict) and v.get("armed")]
+    out = {
+        "dial_mode": dial["mode"],
+        "enableSmartMemoryNudge": dial.get("enableSmartMemoryNudge", True),
+        "enableDumbCadenceFloor": dial.get("enableDumbCadenceFloor", True),
+        "dumbFloor": f"{dial.get('dumbFloorTools', 48)} tools / {dial.get('dumbFloorTurns', 10)} turns",
+        "system_one_8090_ok": bool(s1.get("ok")),
+        "calibration_status": cal.get("status", "UNKNOWN"),
+        "armed_gates": armed_gates,
+        "owner_lock_status": lock_status,
+        "owner_session_id": (lock_data or {}).get("owner_session_id", ""),
+        "triads_total": triad_cnt,
+        "judge_unavailable_triads": unavail_cnt,
+        "memory_nudges_sent": nudge_sent,
+        "memory_nudges_accepted": nudge_acc,
+        "acceptance_rate": round(nudge_acc / nudge_sent, 3) if nudge_sent else 0.0,
+        "dumb_floor_fires": dumb_fires,
+    }
+    print(json.dumps(out, indent=2))
+    return 0
+
+
+def cmd_dial(mode: str) -> int:
+    m = mode.strip().upper()
+    if m not in VALID_DIAL_MODES:
+        print(f"PARAGON_CTL_ERR: invalid mode '{mode}' (expected OFF|OBSERVE|STEER|FULL)", file=sys.stderr)
+        return 2
+    d = load_dial()
+    d["mode"] = m
+    path = save_dial(d)
+    print(json.dumps({"ok": True, "mode": m, "path": str(path)}, indent=2))
+    return 0
+
+
+def cmd_claim_owner(new_session_id: str) -> int:
+    sid = new_session_id.strip()
+    if len(sid) < 8:
+        print("PARAGON_CTL_ERR: session ID must be at least 8 characters (full UUID recommended)", file=sys.stderr)
+        return 2
+    lp = resolve_owner_lock_path()
+    saved = save_owner_lock(sid, updated_by="paragon-ctl-claim-owner", lock_path=lp)
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "code": "OWNER_LOCK_CLAIMED",
+                "owner_session_id": saved["owner_session_id"],
+                "lock_path": str(lp),
+                "protected_roots": saved["protected_roots"],
+                "hmac_prefix": str(saved.get("hmac_sig", ""))[:16],
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
+def cmd_owner_status() -> int:
+    lp = resolve_owner_lock_path()
+    lock_data, status = load_owner_lock(lp)
+    out = {
+        "ok": status == "OK",
+        "status": status,
+        "lock_path": str(lp),
+        "owner_session_id": (lock_data or {}).get("owner_session_id", ""),
+        "updated_by": (lock_data or {}).get("updated_by", ""),
+        "updated_at": (lock_data or {}).get("updated_at", 0.0),
+        "protected_roots": (lock_data or {}).get("protected_roots", []),
+    }
+    print(json.dumps(out, indent=2))
+    return 0 if status == "OK" else 1
+
+
+def cmd_triads(limit: int = 10) -> int:
+    con = open_db()
+    try:
+        rows = con.execute(
+            "SELECT id, conv_id, hook, member_id, judge_status, judge_p, judge_policy, to_state, tier, ts "
+            "FROM paragon_triads ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    finally:
+        con.close()
+    out = [
+        {
+            "id": r[0], "conv_id": r[1][:12], "hook": r[2], "member_id": r[3],
+            "judge_status": r[4], "judge_p": r[5], "policy": r[6], "state": r[7], "tier": r[8], "ts": r[9],
+        }
+        for r in rows
+    ]
+    print(json.dumps(out, indent=2))
+    return 0
+
+
+def cmd_nudges(limit: int = 15) -> int:
+    con = open_db()
+    try:
+        rows = con.execute(
+            "SELECT id, conv_id, step_idx, member_id, verb_suggested, judge_p, judge_status, nudge_emitted, accepted_ts, actual_verb "
+            "FROM memory_nudges ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    finally:
+        con.close()
+    out = [
+        {
+            "id": r[0], "conv_id": r[1][:12], "step": r[2], "signal": r[3],
+            "verb_suggested": r[4], "judge_p": r[5], "status": r[6],
+            "emitted": bool(r[7]), "accepted": bool(r[8]), "actual_verb": r[9],
+        }
+        for r in rows
+    ]
+    print(json.dumps(out, indent=2))
+    return 0
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        print(
+            "Usage: paragon-ctl <status|dial <MODE>|claim-owner <SESSION_ID>|owner-status|triads [N]|nudges [N]|health>",
+            file=sys.stderr,
+        )
+        return 2
+    sub = sys.argv[1].lower()
+    if sub == "status":
+        return cmd_status()
+    if sub == "health":
+        return cmd_health()
+    if sub == "dial" and len(sys.argv) >= 3:
+        return cmd_dial(sys.argv[2])
+    if sub == "claim-owner" and len(sys.argv) >= 3:
+        return cmd_claim_owner(sys.argv[2])
+    if sub == "owner-status":
+        return cmd_owner_status()
+    if sub == "triads":
+        lim = int(sys.argv[2]) if len(sys.argv) >= 3 else 10
+        return cmd_triads(lim)
+    if sub == "nudges":
+        lim = int(sys.argv[2]) if len(sys.argv) >= 3 else 15
+        return cmd_nudges(lim)
+    print(f"PARAGON_CTL_ERR: unknown subcommand '{sub}'", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

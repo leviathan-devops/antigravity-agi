@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Under the Hood · Custom Subject Engine X-Ray</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1920px; height: 1080px; overflow: hidden;
+    background: #020204; color: #d8d8dc;
+    font-family: "JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+    -webkit-font-smoothing: antialiased;
+  }
+  #gl-canvas { position: fixed; inset: 0; width: 1920px; height: 1080px; display: block; z-index: 1; }
+  #scanlines {
+    position: fixed; inset: 0; z-index: 2; pointer-events: none;
+    background: repeating-linear-gradient(to bottom, rgba(255,255,255,0) 0px, rgba(255,255,255,0) 2px, rgba(0,0,0,0.14) 3px, rgba(0,0,0,0.14) 4px);
+  }
+  #vignette {
+    position: fixed; inset: 0; z-index: 3; pointer-events: none;
+    background: radial-gradient(ellipse at 72% 45%, rgba(2,2,4,0) 38%, rgba(2,2,4,0.74) 100%);
+  }
+  #diegetic-layer { position: fixed; inset: 0; z-index: 4; pointer-events: none; overflow: hidden; }
+  .vtx-label {
+    position: absolute; transform: translate(-50%, -50%);
+    font-size: 11px; font-weight: 700; letter-spacing: 0.04em; white-space: nowrap;
+    background: rgba(2,2,5,0.84); padding: 3px 8px; border-left: 2px solid currentColor;
+  }
+  .vtx-label .vtx-sub { display: block; font-size: 9.2px; font-weight: 400; opacity: 0.78; margin-top: 1px; }
+
+  /* LEFT X-RAY PANEL (strictly clear of bottom 126px player safe-zone) */
+  #engine-hood {
+    position: fixed; left: 26px; top: 20px; width: 890px; bottom: 206px;
+    z-index: 5; pointer-events: none; display: flex; flex-direction: column;
+    background: linear-gradient(90deg, rgba(2,2,6,0.96) 0%, rgba(2,2,6,0.91) 94%, rgba(2,2,6,0.0) 100%);
+    padding-right: 18px;
+  }
+  #hood-top { border-bottom: 1px solid rgba(216,216,220,0.18); padding-bottom: 9px; margin-bottom: 12px; }
+  #hood-meta { display: flex; justify-content: space-between; white-space: nowrap; font-size: 10.2px; letter-spacing: 0.08em; color: rgba(216,216,220,0.54); text-transform: uppercase; margin-bottom: 5px; }
+  #hood-stage { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px; }
+  #stage-title { font-size: 14px; font-weight: 700; letter-spacing: 0.04em; color: #e87848; }
+  #hook-badge { font-size: 10px; font-weight: 700; padding: 2px 8px; border: 1px solid currentColor; white-space: nowrap; }
+  #mech-stack { flex: 1; display: flex; flex-direction: column; gap: 12px; overflow: hidden; }
+  .mech-blk { border-left: 2px solid rgba(216,216,220,0.28); padding: 7px 0 7px 11px; background: rgba(8,10,16,0.60); }
+  .mb-hdr { display: flex; justify-content: space-between; font-size: 9.8px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 4px; }
+  .mb-src { font-weight: 400; color: rgba(216,216,220,0.50); font-size: 9.5px; text-transform: none; }
+  .mb-pre { font-size: 11px; line-height: 1.48; color: #e2e4ec; white-space: pre-wrap; word-break: break-word; }
+
+  /* PLAYER-SAFE CAPTION STRIP — MANDATORY bottom: 126px (0..125px MUST STAY EMPTY VOID BLACK) */
+  #caption-strip {
+    position: fixed; left: 0; right: 0; bottom: 126px; height: 64px; z-index: 7; pointer-events: none;
+    background: linear-gradient(to top, rgba(2,2,4,0.92) 0%, rgba(2,2,4,0.84) 70%, rgba(2,2,4,0.0) 100%);
+    display: flex; align-items: center; justify-content: center; padding: 0 42px;
+  }
+  #caption-line { font-size: 18.5px; font-weight: 500; max-width: 1820px; text-align: center; line-height: 1.3; }
+</style>
+</head>
+<body>
+<canvas id="gl-canvas" width="1920" height="1080"></canvas>
+<div id="scanlines"></div>
+<div id="vignette"></div>
+<div id="diegetic-layer"></div>
+<section id="engine-hood">
+  <div id="hood-top">
+    <div id="hood-meta"><span id="meta-left">SUBJECT X-RAY</span><span id="meta-right">RUNTIME SOURCE</span></div>
+    <div id="hood-stage"><span id="stage-title">STAGE 1</span><span id="hook-badge">STATUS</span></div>
+  </div>
+  <div id="mech-stack"></div>
+</section>
+<footer id="caption-strip"><div id="caption-line"></div></footer>
+
+<script type="module">
+import * as THREE from "./three.module.min.js";
+
+// Reusable GLSL ASCII + Sobel Directional-Edge Phosphor Pipeline ONLY.
+// ZERO pre-built 3D geometry is shipped here — every illustration MUST implement
+// buildCustomScene(THREE, scene) specifically for the actual system being explained.
+export function createAsciiPostPass(renderer, W = 1920, H = 1080) {
+  const chars = " .,:;-=+*#%@/|\\░";
+  const cellW = 16, cellH = 24;
+  const c = document.createElement("canvas");
+  c.width = cellW * chars.length; c.height = cellH;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#000000"; ctx.fillRect(0, 0, c.width, c.height);
+  ctx.fillStyle = "#ffffff"; ctx.font = "bold 19px 'JetBrains Mono', 'DejaVu Sans Mono', monospace";
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  for (let i = 0; i < chars.length; i++) ctx.fillText(chars[i], i * cellW + cellW * 0.5, cellH * 0.52);
+  const glyphTex = new THREE.CanvasTexture(c);
+  glyphTex.minFilter = THREE.LinearFilter; glyphTex.magFilter = THREE.NearestFilter;
+
+  const rt = new THREE.WebGLRenderTarget(W, H, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, format: THREE.RGBAFormat });
+  const postScene = new THREE.Scene();
+  const postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1);
+  const postUniforms = {
+    tDiffuse: { value: rt.texture }, tGlyphs: { value: glyphTex },
+    uResolution: { value: new THREE.Vector2(W, H) }, uCellSize: { value: new THREE.Vector2(10.0, 15.0) },
+    uGlyphCount: { value: chars.length }, uTime: { value: 0.0 }, uGlitch: { value: 0.0 }, uAsciiMix: { value: 0.84 },
+  };
+  const postMat = new THREE.ShaderMaterial({
+    uniforms: postUniforms,
+    vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+    fragmentShader: `
+      precision highp float;
+      uniform sampler2D tDiffuse; uniform sampler2D tGlyphs;
+      uniform vec2 uResolution; uniform vec2 uCellSize;
+      uniform float uGlyphCount; uniform float uTime; uniform float uGlitch; uniform float uAsciiMix;
+      varying vec2 vUv;
+      float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+      void main() {
+        vec2 uv = vUv;
+        if (uGlitch > 0.01) {
+          float band = floor(uv.y * 42.0);
+          float rnd = fract(sin(band * 127.1 + floor(uTime * 24.0) * 311.7) * 43758.5453);
+          if (rnd > 0.78) uv.x += (rnd - 0.89) * 0.08 * uGlitch;
+        }
+        vec2 grid = uResolution / uCellSize;
+        vec2 cellId = floor(uv * grid); vec2 cellUv = fract(uv * grid);
+        vec2 sampleUv = (cellId + 0.5) / grid;
+        vec3 col = texture2D(tDiffuse, sampleUv).rgb;
+        float lum = luma(col);
+        vec2 px = uCellSize / uResolution;
+        float gx = luma(texture2D(tDiffuse, sampleUv + vec2(px.x, 0.0)).rgb) - luma(texture2D(tDiffuse, sampleUv - vec2(px.x, 0.0)).rgb);
+        float gy = luma(texture2D(tDiffuse, sampleUv + vec2(0.0, px.y)).rgb) - luma(texture2D(tDiffuse, sampleUv - vec2(0.0, px.y)).rgb);
+        float edge = sqrt(gx * gx + gy * gy);
+        float gIdx = clamp(floor(pow(lum, 0.78) * 11.5), 0.0, 11.0);
+        if (edge > 0.14 && lum > 0.04) {
+          float ang = atan(gy, gx); float absA = abs(ang);
+          if (absA < 0.42 || absA > 2.72) gIdx = 13.0;
+          else if (absA > 1.15 && absA < 2.0) gIdx = 5.0;
+          else if (ang > 0.0) gIdx = 12.0;
+          else gIdx = 14.0;
+        }
+        float mask = texture2D(tGlyphs, vec2((gIdx + cellUv.x) / uGlyphCount, cellUv.y)).r;
+        vec3 rawCol = texture2D(tDiffuse, uv).rgb;
+        vec3 finalCol = max(mix(rawCol * 1.25, col * (1.88 + edge * 2.15) * mask + (col + rawCol * 0.62) * 0.40, uAsciiMix) - vec3(0.003), vec3(0.0));
+        gl_FragColor = vec4(finalCol, 1.0);
+      }
+    `,
+  });
+  postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat));
+  return { rt, postScene, postCam, postUniforms };
+}
+
+function buildCustomScene() {
+  throw new Error("ILLUSTRATE_SHELL_UNIMPLEMENTED: You MUST build subject-specific 3D/2D mechanical geometry for your target system. Never copy another project's scene.");
+}
+buildCustomScene();
+</script>
+</body>
+</html>

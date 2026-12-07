@@ -1,0 +1,36 @@
+services:
+  # Optional Full Docker Brain-1 TencentDB MemoryCore (alternative to zero-Docker brains/brain1_lite_server.py)
+  tdai-memory-core:
+    image: agentmemory/memory-core:latest
+    container_name: agy-tdai-memory-core
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8420:8420"
+    environment:
+      - TDAI_EMBEDDING_URL=${TDAI_EMBEDDING_URL:-http://host.docker.internal:18082/v1/embeddings}
+    volumes:
+      - ${AGY_DATA_ROOT:-~/.antigravity-agi/data}/tdai-docker:/data
+
+  # Optional Plane-5 OpenGrok Cross-Repo Search (--profile opengrok)
+  opengrok:
+    image: opengrok/docker:1.14
+    container_name: agy-opengrok
+    profiles: ["opengrok"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:18080:8080"
+    volumes:
+      - ${AGY_WORKSPACE:-~/Workspace}:/opengrok/src:ro
+      - ${AGY_DATA_ROOT:-~/.antigravity-agi/data}/opengrok-data:/opengrok/data
+
+  # Optional macOS Headed Virtual Desktop for Agent Computer (--profile agent-computer-macos)
+  agent-computer-desktop:
+    build:
+      context: ../tools/agent-computer/docker-desktop
+    container_name: agy-agent-computer
+    profiles: ["agent-computer-macos"]
+    restart: unless-stopped
+    shm_size: "1gb"
+    volumes:
+      - ${AGY_WORKSPACE:-~/Workspace}:/workspace
+      - ${AGY_DATA_ROOT:-~/.antigravity-agi/data}/agent-computer-state:/state

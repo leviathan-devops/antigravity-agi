@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "paragon": {
+      "command": "python3",
+      "args": ["./scripts/exact_model_worker_mcp.py"]
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": "WarheadCard.v1",
+  "id": "WH-LASME-SUBSTRATE",
+  "domain": "lasme",
+  "maxChars": 720,
+  "cooldownTurns": 8,
+  "triggerFamilyIds": ["WARHEAD_DOMAIN_ROUTER"],
+  "systemOneGate": "WARHEAD_RELEVANCE",
+  "body": "[DYNAMIC WARHEAD: LASME + SYSTEM ONE SUBSTRATE] Never ship bare-regex decision gates. Use 4-bank opposed PatternFamily lexicons (LAW-4 Detector/Decision split, +-240c deliberation window), SQLite-WAL Actors, pure FSM transitions with EvidenceTriad (I2), and single-request batched :8090 /v1/systemone confirmation with 2.5s fail-open Grace Law and train/holdout SEP > 0 calibration."
+}

@@ -1,0 +1,49 @@
+{
+  "antigravity-cross-session-intercom-queue-delivery": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/cross_session_intercom_delivery_hook.py session-start",
+        "timeout": 6
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/cross_session_intercom_delivery_hook.py pre-invocation",
+        "timeout": 6
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "send_message|call_mcp_tool|mcp_antigravity-intercom_.*|run_command|write_file|edit_file|replace_file_content|multi_replace_file_content|mcp_agy-fast_fast_apply_edits|mcp_agy-fast_fast_run_checks",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./scripts/cross_session_intercom_delivery_hook.py pre-tool-use",
+            "timeout": 4
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "send_message|call_mcp_tool|mcp_antigravity-intercom_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./scripts/cross_session_intercom_delivery_hook.py post-tool-use",
+            "timeout": 4
+          }
+        ]
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/cross_session_intercom_delivery_hook.py post-invocation",
+        "timeout": 4
+      }
+    ]
+  }
+}

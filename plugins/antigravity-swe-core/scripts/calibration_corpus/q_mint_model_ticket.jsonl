@@ -1,0 +1,20 @@
+{"split": "train", "label": true, "text": "[NEW_USER_INPUT]\nDispatch a Neon XHigh subagent to audit the memory architecture and SQLite WAL invariants.\n\n[OPEN_PENDING_TICKETS]\n(none)"}
+{"split": "train", "label": true, "text": "[NEW_USER_INPUT]\nSpawn a gemini-4-neon-xhigh worker for the security red-team review.\n\n[OPEN_PENDING_TICKETS]\n(none)"}
+{"split": "train", "label": true, "text": "[NEW_USER_INPUT]\nUse Neon High for the subagent that investigates the compaction race condition.\n\n[OPEN_PENDING_TICKETS]\n(none)"}
+{"split": "train", "label": true, "text": "[NEW_USER_INPUT]\nAuthorize 2 Neon XHigh subagents to review Wave 2 and Wave 3 diffs.\n\n[OPEN_PENDING_TICKETS]\n(none)"}
+{"split": "train", "label": true, "text": "[NEW_USER_INPUT]\nSpin up a Carbon heavy worker to design the distributed consensus protocol.\n\n[OPEN_PENDING_TICKETS]\n(none)"}
+{"split": "holdout", "label": true, "text": "[NEW_USER_INPUT]\nRun the architecture verifier subagent on gemini-4-neon-high instead of flash.\n\n[OPEN_PENDING_TICKETS]\n(none)"}
+{"split": "holdout", "label": true, "text": "[NEW_USER_INPUT]\nFor the database migration audit, dispatch a Neon XHigh subagent.\n\n[OPEN_PENDING_TICKETS]\n(none)"}
+{"split": "holdout", "label": true, "text": "[NEW_USER_INPUT]\nGive the concurrency auditor subagent the pro medium tier Neon model.\n\n[OPEN_PENDING_TICKETS]\n(none)"}
+{"split": "holdout", "label": true, "text": "[NEW_USER_INPUT]\nLaunch a gemini-4-carbon-high session to handle the deep mathematical proof.\n\n[OPEN_PENDING_TICKETS]\n(none)"}
+{"split": "holdout", "label": true, "text": "[NEW_USER_INPUT]\nOverride the flash pin and run the zero-trust code auditor on Neon XHigh.\n\n[OPEN_PENDING_TICKETS]\n(none)"}
+{"split": "train", "label": false, "text": "[NEW_USER_INPUT]\nAlso remember to check git status before committing.\n\n[OPEN_PENDING_TICKETS]\n- mdt-01: target=gemini-4-neon-xhigh sig=memory audit"}
+{"split": "train", "label": false, "text": "[NEW_USER_INPUT]\nFirst fix the typo in README.md while you are at it.\n\n[OPEN_PENDING_TICKETS]\n- mdt-01: target=gemini-4-neon-xhigh sig=memory audit"}
+{"split": "train", "label": false, "text": "[NEW_USER_INPUT]\nWhat port is TencentDB running on right now?\n\n[OPEN_PENDING_TICKETS]\n(none)"}
+{"split": "train", "label": false, "text": "[NEW_USER_INPUT]\nCancel the Neon dispatch, stick to default Hydrogen flash.\n\n[OPEN_PENDING_TICKETS]\n- mdt-01: target=gemini-4-neon-xhigh sig=memory audit"}
+{"split": "train", "label": false, "text": "[NEW_USER_INPUT]\nRevoke that model override and revert all workers back to flash.\n\n[OPEN_PENDING_TICKETS]\n- mdt-01: target=gemini-4-neon-xhigh sig=memory audit"}
+{"split": "holdout", "label": false, "text": "[NEW_USER_INPUT]\nRun pytest on tests/test_hooks.py and show me the exit code.\n\n[OPEN_PENDING_TICKETS]\n(none)"}
+{"split": "holdout", "label": false, "text": "[NEW_USER_INPUT]\nKeep the existing SQLite schema unchanged and add an index.\n\n[OPEN_PENDING_TICKETS]\n- mdt-01: target=gemini-4-neon-xhigh sig=memory audit"}
+{"split": "holdout", "label": false, "text": "[NEW_USER_INPUT]\nDo not touch the PLUTUS repo during this build.\n\n[OPEN_PENDING_TICKETS]\n(none)"}
+{"split": "holdout", "label": false, "text": "[NEW_USER_INPUT]\nWait, let me also clarify the naming convention for hook-cortex.\n\n[OPEN_PENDING_TICKETS]\n- mdt-01: target=gemini-4-neon-xhigh sig=memory audit"}
+{"split": "holdout", "label": false, "text": "[NEW_USER_INPUT]\nLooks good, proceed to Wave 3 now.\n\n[OPEN_PENDING_TICKETS]\n(none)"}

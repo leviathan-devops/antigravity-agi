@@ -1,0 +1,6 @@
+{
+  "name": "antigravity-sttgf",
+  "version": "2.4.0",
+  "description": "Standalone Smoke-Test & Theatrical-Garbage Firewall (PreToolUse + PostToolUse + Stop) \u2014 zero swe-core dependencies.",
+  "author": "Operator / Antigravity"
+}

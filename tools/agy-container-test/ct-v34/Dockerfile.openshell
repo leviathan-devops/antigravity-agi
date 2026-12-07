@@ -1,0 +1,10 @@
+FROM omp-ct:master
+USER root
+RUN mkdir -p /opt /sandbox/home/.gemini/config/plugins /sandbox/home/.gemini/config/state /sandbox/home/.gemini/antigravity-cli/cache /sandbox/run /sandbox/ct-state /workspace \
+    && chown -R 1000:1000 /sandbox /workspace
+COPY agy /usr/local/bin/agy
+RUN chmod 755 /usr/local/bin/agy && ln -sf /usr/local/bin/agy /opt/agy
+USER 1000:1000
+WORKDIR /sandbox
+ENV HOME=/sandbox/home
+ENV PATH="/usr/local/bin:/opt:/usr/bin:/bin"

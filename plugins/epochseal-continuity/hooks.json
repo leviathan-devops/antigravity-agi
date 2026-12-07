@@ -1,0 +1,56 @@
+{
+  "epochseal-continuity": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/epochseal_continuity_hook.py session-start",
+        "timeout": 4
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/epochseal_continuity_hook.py pre-invocation",
+        "timeout": 8
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file|replace_file_content|multi_replace_file_content|run_command|read_file|view_file|find_by_name|grep_search|list_dir|manage_task|update_focus|update_steps|ask_question|invoke_subagent|swarm|call_mcp_tool|mcp_agy-fast_.*|mcp_ripwire_.*|mcp_graphify_.*|mcp_tdai-memory_.*|mcp_threads-manager_.*|mcp_antigravity-intercom_.*|mcp_epochseal-continuity_epochseal-memory_.*|mcp_epochseal-memory_.*|epoch_memory_status|epoch_memory_search|epoch_history_query|mcp_arsumbris_.*|mcp_spec-audit_.*|mcp_agy-container-test_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh ./scripts/pre_tool_fastpath.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file|replace_file_content|multi_replace_file_content|run_command|read_file|view_file|invoke_subagent|swarm|call_mcp_tool|mcp_agy-fast_fast_apply_edits|mcp_agy-fast_fast_run_checks|mcp_ripwire_.*|mcp_tdai-memory_.*|mcp_threads-manager_.*|mcp_arsumbris_.*|mcp_spec-audit_.*|mcp_agy-container-test_.*|mcp_epochseal-continuity_epochseal-memory_.*|mcp_epochseal-memory_.*|epoch_memory_status|epoch_memory_search|epoch_history_query",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./scripts/epochseal_continuity_hook.py post-tool-use",
+            "timeout": 4
+          }
+        ]
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/epochseal_continuity_hook.py post-invocation",
+        "timeout": 8
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/epochseal_continuity_hook.py stop",
+        "timeout": 15
+      }
+    ]
+  }
+}

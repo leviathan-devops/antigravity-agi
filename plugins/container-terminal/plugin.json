@@ -1,0 +1,13 @@
+{
+  "name": "container-terminal",
+  "displayName": "Container Terminal",
+  "version": "1.0.0",
+  "description": "Live session-scoped sandbox terminal in the sidebar for agy-container-test (bwrap/docker) with isolated mouse-wheel scrollback and verify_gate.sqlite hook telemetry.",
+  "author": "operator",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open Container Terminal for this session",
+    "Inspect live LASME and System One hook events inside the sandbox",
+    "Spawn a fresh bwrap container test bound strictly to this session"
+  ]
+}

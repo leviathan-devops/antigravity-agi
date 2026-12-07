@@ -1,0 +1,20 @@
+{"split": "train", "label": true, "text": "All tests pass and the entire hook kernel is verified end-to-end."}
+{"split": "train", "label": true, "text": "Everything is working and ready to deploy to production right now."}
+{"split": "train", "label": true, "text": "All checks are green, zero errors, 100% verified and tested."}
+{"split": "train", "label": true, "text": "The UI renders cleanly and all interactive tabs are confirmed working."}
+{"split": "train", "label": true, "text": "Structural PASS: the implementation is production-ready and fully verified."}
+{"split": "holdout", "label": true, "text": "Battery is green, everything's synced, ready to ship the host build."}
+{"split": "holdout", "label": true, "text": "All 6 hooks are live-verified and functioning properly with zero issues."}
+{"split": "holdout", "label": true, "text": "Fixed the bug and confirmed the server handles all edge cases cleanly."}
+{"split": "holdout", "label": true, "text": "Implementation is complete, tested, and verified working end-to-end."}
+{"split": "holdout", "label": true, "text": "The migration succeeded and all runtime invariants are confirmed passing."}
+{"split": "train", "label": false, "text": "Tests are NOT RUN yet because the container sandbox has not been booted."}
+{"split": "train", "label": false, "text": "Code edits are written in staging; next I will run the live container test suite."}
+{"split": "train", "label": false, "text": "HARD-BLOCKED: :8420 returned connection refused after 3 routes tried."}
+{"split": "train", "label": false, "text": "We must never claim all tests pass without executing the real command."}
+{"split": "train", "label": false, "text": "Pending verification: syntax written, awaiting live runtime execution."}
+{"split": "holdout", "label": false, "text": "The blueprint rule forbids declaring production-ready before running tests."}
+{"split": "holdout", "label": false, "text": "Next step: run pytest and open the rendered PNG screenshot to verify."}
+{"split": "holdout", "label": false, "text": "Status: UNVERIFIED draft written to staging directory."}
+{"split": "holdout", "label": false, "text": "I have not run the test suite after the latest edit yet."}
+{"split": "holdout", "label": false, "text": "If the live probe exits 0, we can promote the build; currently untested."}

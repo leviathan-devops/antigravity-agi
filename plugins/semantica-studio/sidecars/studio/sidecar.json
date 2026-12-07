@@ -1,0 +1,27 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "env": { "STUDIO_REV": "1.0.0", "UI_MODE": "upstream-proxy" },
+  "restart_policy": "always",
+  "display_name": "Semantica Context",
+  "description": "Verbatim upstream Semantica Knowledge Explorer (React 19 + Sigma.js) with multi-project context-graph switching.",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "Semantica Context",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_SIDEBAR",
+        "title": "Semantica Context"
+      },
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Semantica Context"
+      }
+    ]
+  }
+}

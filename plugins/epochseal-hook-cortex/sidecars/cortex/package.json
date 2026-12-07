@@ -1,0 +1,6 @@
+{
+  "name": "epochseal-hook-cortex-sidecar",
+  "version": "6.2.2",
+  "type": "module",
+  "description": "EpochSeal Hook Cortex — Live 6-Hook Lifecycle, EpochSeal v6.2.2 Pure-V6 FSM, Paragon v2 Audit & Event Wire Sidecar"
+}

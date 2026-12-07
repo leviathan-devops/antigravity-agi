@@ -1,0 +1,5 @@
+{
+  "workspaces": {
+    "/workspace": "example-app"
+  }
+}

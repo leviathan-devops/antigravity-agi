@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+"""scs-ctl — Out-of-Band Multi-Session Control Plane CLI for semantica-common-sense (SCS v2.0).
+
+Forked from deployed production v6 `paragon-ctl` so operators configure, reserve, dial, probe,
+and calibrate concurrent per-session SCS runtimes completely outside the agent tool loop.
+
+Commands:
+  register-version <VERSION_ID> <PLUGIN_ROOT> [--desc TEXT] [--reserve-session SID]
+  reserve-version  <VERSION_ID> --session <SID> [--force]
+  release-version  <VERSION_ID>
+  bind-session     <SID> --project <SLUG> --version <VERSION_ID> [--mode FULL|STEER|OBSERVE|OFF]
+                   [--guards g1,g2,...] [--graph type:target[:extra] ...]
+                   [--workspace PATH] [--corpus-dir PATH] [--db-path PATH] [--cal-path PATH]
+  dial-session     <SID> <OFF|OBSERVE|STEER|FULL>
+  unbind-session   <SID>
+  probe-graphs     <SID>
+  calibrate-session <SID> [--all | --pinebox | --gates G1,G2] [--corpus-dir PATH]
+  status           [--session SID]
+  health           [--session SID]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sqlite3
+import sys
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import scs_calibrate  # noqa: E402
+import scs_graph_bus  # noqa: E402
+import scs_session_router as router  # noqa: E402
+import scs_systemone_bridge  # noqa: E402
+
+
+def _emit(obj: dict[str, Any]) -> None:
+    print(json.dumps(obj, indent=2, ensure_ascii=False))
+
+
+def _probe_systemone(timeout: float = 2.5) -> dict[str, Any]:
+    url = scs_systemone_bridge.get_systemone_url()
+    base = url.rsplit("/v1/", 1)[0] if "/v1/" in url else url.rstrip("/")
+    health_url = f"{base}/health"
+    try:
+        with urllib.request.urlopen(health_url, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8", errors="replace")[:300]
+            return {"ok": resp.status == 200, "status": resp.status, "url": health_url, "body": body}
+    except Exception as exc:
+        return {"ok": False, "url": health_url, "error": str(exc)[:240]}
+
+
+def _probe_sqlite(db_path: Path) -> dict[str, Any]:
+    if not db_path.is_file():
+        return {"exists": False, "path": str(db_path)}
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.5)
+        try:
+            events = int(con.execute("SELECT COUNT(*) FROM hook_events").fetchone()[0])
+            viols = int(con.execute("SELECT COUNT(*) FROM pinebox_open_violations WHERE resolved_at IS NULL").fetchone()[0])
+            return {"exists": True, "path": str(db_path), "hook_events": events, "open_pinebox_violations": viols}
+        finally:
+            con.close()
+    except Exception as exc:
+        return {"exists": True, "path": str(db_path), "error": str(exc)[:200]}
+
+
+def _reg_path(args: argparse.Namespace) -> Path | None:
+    return Path(args.registry).expanduser().resolve() if getattr(args, "registry", "") else None
+
+
+def cmd_register_version(args: argparse.Namespace) -> int:
+    ver = router.register_version(
+        args.version_id,
+        args.plugin_root,
+        description=args.desc,
+        reserved_for_session=args.reserve_session,
+        registry_path=_reg_path(args),
+    )
+    _emit({"ok": True, "code": "SCS_VERSION_REGISTERED", "version": ver, "registry_path": str(router.resolve_registry_path(_reg_path(args)))})
+    return 0
+
+
+def cmd_reserve_version(args: argparse.Namespace) -> int:
+    ver = router.reserve_version(
+        args.version_id,
+        args.session,
+        force=args.force,
+        registry_path=_reg_path(args),
+    )
+    _emit({"ok": True, "code": "SCS_VERSION_RESERVED", "version": ver})
+    return 0
+
+
+def cmd_release_version(args: argparse.Namespace) -> int:
+    ver = router.release_version(args.version_id, registry_path=_reg_path(args))
+    _emit({"ok": True, "code": "SCS_VERSION_RELEASED", "version": ver})
+    return 0
+
+
+def cmd_bind_session(args: argparse.Namespace) -> int:
+    guards = [g.strip() for g in args.guards.split(",") if g.strip()] if args.guards else None
+    providers: list[dict[str, Any]] | None = None
+    if args.graph:
+        providers = [scs_graph_bus.parse_provider_cli_spec(g) for g in args.graph]
+    entry = router.bind_session(
+        args.session_id,
+        project=args.project,
+        version_id=args.version,
+        mode=args.mode,
+        tool_guards=guards,
+        graph_providers=providers,
+        calibration_path=args.cal_path or None,
+        db_path=args.db_path or None,
+        corpus_dir=args.corpus_dir or None,
+        workspace_root=args.workspace or None,
+        registry_path=_reg_path(args),
+    )
+    _emit({"ok": True, "code": "SCS_SESSION_BOUND", "session": entry, "registry_path": str(router.resolve_registry_path(_reg_path(args)))})
+    return 0
+
+
+def cmd_dial_session(args: argparse.Namespace) -> int:
+    entry = router.dial_session(args.session_id, args.mode, registry_path=_reg_path(args))
+    _emit({"ok": True, "code": "SCS_SESSION_DIALED", "session_id": entry["session_id"], "mode": entry["mode"], "project": entry["project"]})
+    return 0
+
+
+def cmd_unbind_session(args: argparse.Namespace) -> int:
+    removed = router.unbind_session(args.session_id, registry_path=_reg_path(args))
+    _emit({"ok": True, "code": "SCS_SESSION_UNBOUND", "removed": removed})
+    return 0
+
+
+def cmd_probe_graphs(args: argparse.Namespace) -> int:
+    rp = _reg_path(args)
+    binding, _ver, status = router.lookup_session_binding(args.session_id, registry_path=rp)
+    if status != "OK" or binding is None:
+        _emit({"ok": False, "code": f"SCS_PROBE_{status}", "session_id": args.session_id})
+        return 1
+    probe = scs_graph_bus.probe_session_graphs(binding.get("graph_providers") or [])
+    _emit(
+        {
+            "ok": probe["ok"],
+            "session_id": binding["session_id"],
+            "project": binding["project"],
+            "version_id": binding["version_id"],
+            **probe,
+        }
+    )
+    return 0 if probe["ok"] else 1
+
+
+def cmd_calibrate_session(args: argparse.Namespace) -> int:
+    argv = ["--session", args.session_id]
+    if args.registry:
+        argv.extend(["--registry", args.registry])
+    if args.corpus_dir:
+        argv.extend(["--corpus-dir", args.corpus_dir])
+    if args.all:
+        argv.append("--all")
+    elif args.plutus:
+        argv.append("--plutus")
+    elif args.pinebox:
+        argv.append("--pinebox")
+    if args.gates:
+        argv.extend(["--gates", args.gates])
+    return scs_calibrate.main(argv)
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    rp = router.resolve_registry_path(_reg_path(args))
+    reg, status = router.load_registry(rp)
+    if status == "TAMPERED":
+        _emit({"ok": False, "code": "SCS_SESSION_REGISTRY_TAMPERED", "registry_path": str(rp)})
+        return 1
+    versions = (reg or {}).get("versions") or {}
+    sessions = (reg or {}).get("sessions") or {}
+    if args.session:
+        skey = router._find_session_key(sessions, args.session)
+        sessions = {skey: sessions[skey]} if skey else {}
+    out = {
+        "ok": True,
+        "registry_status": status,
+        "registry_path": str(rp),
+        "versions_count": len(versions),
+        "sessions_count": len(sessions),
+        "versions": versions,
+        "sessions": sessions,
+    }
+    _emit(out)
+    return 0
+
+
+def cmd_health(args: argparse.Namespace) -> int:
+    rp = router.resolve_registry_path(_reg_path(args))
+    reg, status = router.load_registry(rp)
+    s1 = _probe_systemone()
+    session_health: dict[str, Any] = {}
+    if reg and status == "OK":
+        for sid, entry in (reg.get("sessions") or {}).items():
+            if args.session and not router._session_matches_owner(args.session, sid):
+                continue
+            cal_p = Path(str(entry.get("calibration_path") or ""))
+            db_p = Path(str(entry.get("db_path") or ""))
+            gprobe = scs_graph_bus.probe_session_graphs(entry.get("graph_providers") or [])
+            session_health[sid] = {
+                "project": entry.get("project"),
+                "version_id": entry.get("version_id"),
+                "mode": entry.get("mode"),
+                "calibration_exists": cal_p.is_file(),
+                "calibration_path": str(cal_p),
+                "sqlite": _probe_sqlite(db_p),
+                "graphs_ok": gprobe["ok"],
+                "graphs_summary": gprobe["boot_summary"],
+            }
+    all_graphs_ok = all(bool(v.get("graphs_ok", True)) for v in session_health.values())
+    ok = (status in ("OK", "MISSING")) and bool(s1.get("ok")) and all_graphs_ok
+    _emit(
+        {
+            "ok": ok,
+            "registry_status": status,
+            "registry_path": str(rp),
+            "all_graphs_ok": all_graphs_ok,
+            "system_one_8090": s1,
+            "sessions": session_health,
+        }
+    )
+    return 0 if ok else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="scs-ctl", description="Out-of-band Multi-Session SCS v2.0 Control Plane CLI")
+    ap.add_argument("--registry", default="", help="Override session_registry.json path (or set AGY_SCS_REGISTRY_PATH)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_reg = sub.add_parser("register-version", help="Register an SCS plugin root under a version ID")
+    p_reg.add_argument("version_id")
+    p_reg.add_argument("plugin_root")
+    p_reg.add_argument("--desc", default="")
+    p_reg.add_argument("--reserve-session", default="")
+
+    p_res = sub.add_parser("reserve-version", help="Exclusively reserve a version ID for one session")
+    p_res.add_argument("version_id")
+    p_res.add_argument("--session", required=True)
+    p_res.add_argument("--force", action="store_true")
+
+    p_rel = sub.add_parser("release-version", help="Release an exclusive version reservation")
+    p_rel.add_argument("version_id")
+
+    p_bind = sub.add_parser("bind-session", help="Bind a session ID to a project, version, guards, and N graphs")
+    p_bind.add_argument("session_id")
+    p_bind.add_argument("--project", required=True)
+    p_bind.add_argument("--version", required=True)
+    p_bind.add_argument("--mode", default="FULL")
+    p_bind.add_argument("--guards", default="", help="Comma-separated: pinebox,edit_guard,tamper_wall,stop_audit,post_sync,plutus_domain")
+    p_bind.add_argument("--graph", action="append", default=[], help="Repeatable: type:target[:extra] (semantica,semantica_failures,arsumbris,graphify,tencentdb)")
+    p_bind.add_argument("--workspace", default="")
+    p_bind.add_argument("--corpus-dir", default="")
+    p_bind.add_argument("--db-path", default="")
+    p_bind.add_argument("--cal-path", default="")
+
+    p_dial = sub.add_parser("dial-session", help="Switch a session's dial mode (OFF|OBSERVE|STEER|FULL)")
+    p_dial.add_argument("session_id")
+    p_dial.add_argument("mode")
+
+    p_unb = sub.add_parser("unbind-session", help="Remove a session's SCS binding")
+    p_unb.add_argument("session_id")
+
+    p_prb = sub.add_parser("probe-graphs", help="Run positive-control probe across all graph runtimes injected into a session")
+    p_prb.add_argument("session_id")
+
+    p_cal = sub.add_parser("calibrate-session", help="Run live :8090 ROC calibration strictly into a session's isolated calibration JSON")
+    p_cal.add_argument("session_id")
+    cal_grp = p_cal.add_mutually_exclusive_group()
+    cal_grp.add_argument("--all", action="store_true")
+    cal_grp.add_argument("--pinebox", action="store_true")
+    cal_grp.add_argument("--plutus", action="store_true")
+    cal_grp.add_argument("--gates", default="", help="Optional comma-separated gate IDs")
+    p_cal.add_argument("--corpus-dir", default="")
+
+    p_st = sub.add_parser("status", help="Inspect registered versions and bound concurrent sessions")
+    p_st.add_argument("--session", default="")
+
+    p_hl = sub.add_parser("health", help="Probe :8090, HMAC registry validity, per-session SQLite WALs, and injected graphs")
+    p_hl.add_argument("--session", default="")
+
+    args = ap.parse_args(argv)
+    try:
+        dispatch = {
+            "register-version": cmd_register_version,
+            "reserve-version": cmd_reserve_version,
+            "release-version": cmd_release_version,
+            "bind-session": cmd_bind_session,
+            "dial-session": cmd_dial_session,
+            "unbind-session": cmd_unbind_session,
+            "probe-graphs": cmd_probe_graphs,
+            "calibrate-session": cmd_calibrate_session,
+            "status": cmd_status,
+            "health": cmd_health,
+        }
+        return dispatch[args.cmd](args)
+    except (router.ScsRouterError, ValueError) as exc:
+        tok = getattr(exc, "token", "SCS_CTL_ERROR")
+        _emit({"ok": False, "code": tok, "error": str(exc)})
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

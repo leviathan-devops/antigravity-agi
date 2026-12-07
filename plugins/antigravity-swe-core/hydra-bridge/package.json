@@ -1,0 +1,10 @@
+{
+  "name": "epochseal-hydra-bridge",
+  "version": "6.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Selective 70% Hydra v4.0 runtime supervision, health lexicon, evidence triplets, budget/lineage, and MemoryEventBus warheads (zero broadcast/polling)",
+  "scripts": {
+    "test": "bun test"
+  }
+}

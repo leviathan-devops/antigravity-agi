@@ -1,0 +1,27 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "env": { "EPOCHSEAL_HOOK_CORTEX_REV": "6.2.2" },
+  "restart_policy": "always",
+  "display_name": "EpochSeal Hook Cortex",
+  "description": "Live 6-Hook Lifecycle Pipeline, EpochSeal v6.2.2 Pure-V6 FSM Context Meter, Paragon Kernel v2 Audit, and Live Gate Event Wire.",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "EpochSeal Hook Cortex",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_SIDEBAR",
+        "title": "EpochSeal Hook Cortex"
+      },
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "EpochSeal Hook Cortex"
+      }
+    ]
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "env": { "STUDIO_REV": "2.1.2", "UI_MODE": "upstream-proxy", "AU_ENTRY": "~/.antigravity-agi/data/au-host-workspace" },
+  "restart_policy": "always",
+  "display_name": "Ars Umbris (au-host)",
+  "description": "Verbatim upstream Ars Umbris au-host renderer and projections connected to live au daemons.",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "Ars Umbris (au-host)",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_SIDEBAR",
+        "title": "Ars Umbris (au-host)"
+      },
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Ars Umbris (au-host)"
+      }
+    ]
+  }
+}

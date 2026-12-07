@@ -1,0 +1,8 @@
+{
+  "name": "tencentdb-studio",
+  "displayName": "TencentDB Memory Hub",
+  "version": "2.2.0",
+  "description": "Verbatim upstream TencentDB Agent Memory Hub (MemoryPanel React + Sigma/Graphology KnowledgeGraph UI) proxied directly from ~/TencentDB-Agent-Memory/MemoryPanel.",
+  "author": "operator",
+  "logo": "assets/logo.svg"
+}

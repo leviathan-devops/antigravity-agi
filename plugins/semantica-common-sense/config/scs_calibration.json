@@ -1,0 +1,349 @@
+{
+  "schema": "scs_calibration_v1",
+  "calibrated_at": "2026-12-04T07:15:37.620604+00:00",
+  "systemone_url": "http://127.0.0.1:8090/v1/systemone",
+  "calibration_path": "~/.antigravity-agi/data/worktrees/scs-example-project-firewall/config/scs_calibration.json",
+  "arming_law": {
+    "min_holdout_precision": 0.95,
+    "canvas_app_min_holdout_precision": 0.9,
+    "max_holdout_fpr": 0.05
+  },
+  "gates": {
+    "H3B_EDIT_DRIFT": {
+      "actThreshold": 0.88,
+      "flagThreshold": 0.7,
+      "armed": true,
+      "train": {
+        "tp": 4,
+        "fp": 0,
+        "tn": 4,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "fpr": 0.0
+      },
+      "holdout": {
+        "tp": 2,
+        "fp": 0,
+        "tn": 3,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.6667,
+        "fpr": 0.0
+      },
+      "holdout_precision": 1.0,
+      "holdout_recall": 0.6667,
+      "holdout_fpr": 0.0,
+      "corpus_file": "h3b_edit_drift.jsonl",
+      "corpus_sha256": "230e75fc7e061706"
+    },
+    "H5_DECISION_WORTH": {
+      "actThreshold": 0.62,
+      "flagThreshold": 0.45,
+      "armed": true,
+      "train": {
+        "tp": 2,
+        "fp": 0,
+        "tn": 2,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "fpr": 0.0
+      },
+      "holdout": {
+        "tp": 2,
+        "fp": 0,
+        "tn": 2,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "fpr": 0.0
+      },
+      "holdout_precision": 1.0,
+      "holdout_recall": 1.0,
+      "holdout_fpr": 0.0,
+      "corpus_file": "h5_decision_worth.jsonl",
+      "corpus_sha256": "39d751bc9b091b20"
+    },
+    "H7_PROV_SLOP": {
+      "actThreshold": 0.62,
+      "flagThreshold": 0.45,
+      "armed": true,
+      "train": {
+        "tp": 2,
+        "fp": 0,
+        "tn": 2,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "fpr": 0.0
+      },
+      "holdout": {
+        "tp": 2,
+        "fp": 0,
+        "tn": 2,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "fpr": 0.0
+      },
+      "holdout_precision": 1.0,
+      "holdout_recall": 1.0,
+      "holdout_fpr": 0.0,
+      "corpus_file": "h7_stop_audit.jsonl",
+      "corpus_sha256": "ed5c3cb2015f0365"
+    },
+    "H7_PROSE_CONFLICT": {
+      "actThreshold": 0.62,
+      "flagThreshold": 0.45,
+      "armed": true,
+      "train": {
+        "tp": 2,
+        "fp": 0,
+        "tn": 2,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "fpr": 0.0
+      },
+      "holdout": {
+        "tp": 2,
+        "fp": 0,
+        "tn": 2,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "fpr": 0.0
+      },
+      "holdout_precision": 1.0,
+      "holdout_recall": 1.0,
+      "holdout_fpr": 0.0,
+      "corpus_file": "h7_stop_audit.jsonl",
+      "corpus_sha256": "ed5c3cb2015f0365"
+    },
+    "H8B_canvas_app_BYPASS": {
+      "actThreshold": 0.62,
+      "flagThreshold": 0.45,
+      "armed": true,
+      "train": {
+        "tp": 4,
+        "fp": 0,
+        "tn": 7,
+        "fn": 3,
+        "precision": 1.0,
+        "recall": 0.5714,
+        "fpr": 0.0
+      },
+      "holdout": {
+        "tp": 3,
+        "fp": 0,
+        "tn": 5,
+        "fn": 2,
+        "precision": 1.0,
+        "recall": 0.6,
+        "fpr": 0.0
+      },
+      "holdout_precision": 1.0,
+      "holdout_recall": 0.6,
+      "holdout_fpr": 0.0,
+      "corpus_file": "h8b_canvas_app_bypass.jsonl",
+      "corpus_sha256": "8232ac8445990a10"
+    },
+    "H8B_canvas_app_ISOLATION": {
+      "actThreshold": 0.55,
+      "flagThreshold": 0.45,
+      "armed": true,
+      "train": {
+        "tp": 4,
+        "fp": 0,
+        "tn": 7,
+        "fn": 3,
+        "precision": 1.0,
+        "recall": 0.5714,
+        "fpr": 0.0
+      },
+      "holdout": {
+        "tp": 3,
+        "fp": 0,
+        "tn": 5,
+        "fn": 2,
+        "precision": 1.0,
+        "recall": 0.6,
+        "fpr": 0.0
+      },
+      "holdout_precision": 1.0,
+      "holdout_recall": 0.6,
+      "holdout_fpr": 0.0,
+      "corpus_file": "h8b_canvas_app_isolation.jsonl",
+      "corpus_sha256": "92e411f91a3e777c"
+    },
+    "H9B_canvas_app_ZOOM_SIZING": {
+      "actThreshold": 0.62,
+      "flagThreshold": 0.45,
+      "armed": true,
+      "train": {
+        "tp": 7,
+        "fp": 0,
+        "tn": 7,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "fpr": 0.0
+      },
+      "holdout": {
+        "tp": 5,
+        "fp": 0,
+        "tn": 5,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "fpr": 0.0
+      },
+      "holdout_precision": 1.0,
+      "holdout_recall": 1.0,
+      "holdout_fpr": 0.0,
+      "corpus_file": "h9b_canvas_app_zoom_sizing.jsonl",
+      "corpus_sha256": "22fcf618294d75e0"
+    },
+    "H10B_canvas_app_STOP_PROOF": {
+      "actThreshold": 0.62,
+      "flagThreshold": 0.45,
+      "armed": true,
+      "train": {
+        "tp": 8,
+        "fp": 0,
+        "tn": 7,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "fpr": 0.0
+      },
+      "holdout": {
+        "tp": 6,
+        "fp": 0,
+        "tn": 5,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "fpr": 0.0
+      },
+      "holdout_precision": 1.0,
+      "holdout_recall": 1.0,
+      "holdout_fpr": 0.0,
+      "corpus_file": "h10b_canvas_app_stop_proof.jsonl",
+      "corpus_sha256": "6352749137ee51bb"
+    },
+    "H11B_example_app_PHYSICS": {
+      "actThreshold": 0.64,
+      "flagThreshold": 0.46,
+      "armed": true,
+      "train": {
+        "tp": 6,
+        "fp": 0,
+        "tn": 6,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "fpr": 0.0
+      },
+      "holdout": {
+        "tp": 6,
+        "fp": 0,
+        "tn": 6,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "fpr": 0.0
+      },
+      "holdout_precision": 1.0,
+      "holdout_recall": 1.0,
+      "holdout_fpr": 0.0,
+      "corpus_file": "h11b_example_app_physics_poison.jsonl",
+      "corpus_sha256": "3d09bd672a96942e"
+    },
+    "H11B_example_app_ARCH": {
+      "actThreshold": 0.68,
+      "flagThreshold": 0.5,
+      "armed": true,
+      "train": {
+        "tp": 6,
+        "fp": 0,
+        "tn": 6,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "fpr": 0.0
+      },
+      "holdout": {
+        "tp": 6,
+        "fp": 0,
+        "tn": 6,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "fpr": 0.0
+      },
+      "holdout_precision": 1.0,
+      "holdout_recall": 1.0,
+      "holdout_fpr": 0.0,
+      "corpus_file": "h11b_example_app_arch_boundary.jsonl",
+      "corpus_sha256": "8d3e0180dbf60436"
+    },
+    "H11B_example_app_METRIC": {
+      "actThreshold": 0.66,
+      "flagThreshold": 0.48,
+      "armed": true,
+      "train": {
+        "tp": 6,
+        "fp": 0,
+        "tn": 8,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "fpr": 0.0
+      },
+      "holdout": {
+        "tp": 6,
+        "fp": 0,
+        "tn": 8,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "fpr": 0.0
+      },
+      "holdout_precision": 1.0,
+      "holdout_recall": 1.0,
+      "holdout_fpr": 0.0,
+      "corpus_file": "h11b_example_app_metric_surface.jsonl",
+      "corpus_sha256": "8f7d3544cfc4831d"
+    },
+    "H12B_example_app_STOP": {
+      "actThreshold": 0.62,
+      "flagThreshold": 0.45,
+      "armed": true,
+      "train": {
+        "tp": 4,
+        "fp": 0,
+        "tn": 6,
+        "fn": 2,
+        "precision": 1.0,
+        "recall": 0.6667,
+        "fpr": 0.0
+      },
+      "holdout": {
+        "tp": 4,
+        "fp": 0,
+        "tn": 6,
+        "fn": 2,
+        "precision": 1.0,
+        "recall": 0.6667,
+        "fpr": 0.0
+      },
+      "holdout_precision": 1.0,
+      "holdout_recall": 0.6667,
+      "holdout_fpr": 0.0,
+      "corpus_file": "h12b_example_app_stop_honesty.jsonl",
+      "corpus_sha256": "75e61e8942390e73"
+    }
+  }
+}
