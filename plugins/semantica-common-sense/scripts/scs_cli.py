@@ -30,7 +30,6 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import scs_edit_guard  # noqa: E402
 import scs_index  # noqa: E402
-import scs_canvas_app_firewall  # noqa: E402
 import scs_post_sync  # noqa: E402
 import scs_session_boot  # noqa: E402
 import scs_session_router  # noqa: E402
@@ -268,13 +267,7 @@ def reconcile_pending_post_events(
             "tool_input": ev["tool_input"],
             "tool_response": out_txt,
         }
-        if ev["kind"] == "canvas-app":
-            res = scs_canvas_app_firewall.evaluate_canvas_app_post(
-                ev_payload, root=root, db_path=db_path, enable_l2=allow_l2
-            )
-            if res and res.get("systemMessage"):
-                scs_store.enqueue_advisory(session_id, str(res["systemMessage"]), db_path=db_path)
-        elif ev["kind"] == "test_run":
+        if ev["kind"] == "test_run":
             res = scs_post_sync.handle_post_tool_use(ev_payload, root=root, db_path=db_path)
             if res and res.get("systemMessage"):
                 scs_store.enqueue_advisory(session_id, str(res["systemMessage"]), db_path=db_path)
@@ -354,14 +347,6 @@ def _dispatch_hook_local(event: str, raw_payload: dict[str, Any]) -> dict[str, A
         return format_host_response(event, {"systemMessage": "\n\n".join(msgs)})
 
     if event == "pre-tool-use":
-        if scs_canvas_app_firewall.is_canvas_app_tool(payload):
-            if not scs_store.is_tool_guard_enabled("canvas-app"):
-                return format_host_response(event, {})
-            reconcile_pending_post_events(sid, tpath)
-            res = scs_canvas_app_firewall.evaluate_canvas_app_pre(payload)
-            if res and res.get("decision") != "deny" and res.get("systemMessage"):
-                scs_store.enqueue_advisory(sid, str(res["systemMessage"]))
-            return format_host_response(event, res)
         if scs_store.is_tool_guard_enabled("tamper_wall"):
             tamper = scs_tamper_wall.check_tamper(payload)
             if tamper is not None:
@@ -383,25 +368,6 @@ def _dispatch_hook_local(event: str, raw_payload: dict[str, Any]) -> dict[str, A
             if hydrated:
                 payload["tool_response"] = hydrated
                 has_resp = True
-
-        if scs_canvas_app_firewall.is_canvas_app_tool(payload):
-            if not scs_store.is_tool_guard_enabled("canvas-app"):
-                return format_host_response(event, {})
-            if not has_resp and step_idx is not None:
-                scs_store.enqueue_pending_post_event(
-                    sid,
-                    kind="canvas-app",
-                    step_idx=step_idx,
-                    transcript_path=tpath,
-                    tool_name=str(payload.get("tool_name") or ""),
-                    tool_input=payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {},
-                    cwd=str(payload.get("cwd") or ""),
-                )
-                return format_host_response(event, {})
-            res = scs_canvas_app_firewall.evaluate_canvas_app_post(payload)
-            if res and res.get("systemMessage"):
-                scs_store.enqueue_advisory(sid, str(res["systemMessage"]))
-            return format_host_response(event, res)
 
         if not scs_store.is_tool_guard_enabled("post_sync"):
             return format_host_response(event, {})

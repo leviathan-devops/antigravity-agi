@@ -17,13 +17,13 @@ else
     systemctl --user disable --now antigravity-agi-systemone.service antigravity-agi-brain1.service 2>/dev/null || true
   fi
   rm -f "$HOME/.config/systemd/user/antigravity-agi-systemone.service" "$HOME/.config/systemd/user/antigravity-agi-brain1.service"
-  for pf in "$AGI_HOME/systemone.pid" "$AGI_HOME/brain1.pid"; do
-    if [[ -f "$pf" ]]; then
-      kill "$(cat "$pf")" 2>/dev/null || true
-      rm -f "$pf"
-    fi
-  done
 fi
+for pf in "$AGI_HOME/systemone.pid" "$AGI_HOME/brain1.pid"; do
+  if [[ -f "$pf" ]]; then
+    kill "$(cat "$pf")" 2>/dev/null || true
+    rm -f "$pf"
+  fi
+done
 
 # Restore latest backup of AGENTS.md / GEMINI.md / config.json / mcp_config.json if present
 LATEST_BAK="$(ls -1dt "$AGI_HOME/backups/"* 2>/dev/null | head -n 1 || true)"

@@ -1,5 +1,5 @@
 {
-  "enabledPlugins": [
+  "plugins": [
     "epochseal-continuity",
     "epochseal-hook-cortex",
     "tencentdb-memory",
@@ -13,6 +13,15 @@
     "graphify-studio",
     "antigravity-intercom",
     "container-terminal"
+  ],
+  "sidecars": [
+    "epochseal-hook-cortex/cortex",
+    "tencentdb-studio/studio",
+    "semantica-studio/studio",
+    "ars-umbris-studio/studio",
+    "jarvis-cortex/cortex",
+    "graphify-studio/studio",
+    "container-terminal/terminal"
   ],
   "recommendedUpstreamPlugins": [
     "agy-fast",

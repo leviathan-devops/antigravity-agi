@@ -1,6 +1,0 @@
-{
-  "workspaces": {
-    "/workspace/example-app": "example-app",
-    "/workspace/other_app": "other-app"
-  }
-}

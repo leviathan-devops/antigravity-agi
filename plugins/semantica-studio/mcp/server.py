@@ -1,8 +1,9 @@
-#!~/.local/share/semantica/venv/bin/python
+#!/usr/bin/env python3
 """Antigravity Multi-Project Semantica Context-Graph MCP Server (JSON-RPC 2.0 stdio).
 
-Wraps verbatim upstream `semantica_mcp` (22 native tools) with:
-  1. Mandatory `project` isolation -> Workspace/CONTEXT_GRAPHS/<project>/context_graph.json
+Wraps upstream `semantica_mcp` (22 native tools, when `semantica` is installed) plus a
+zero-dependency JSON-backed fallback ContextGraph so governance tools always boot cleanly:
+  1. Mandatory `project` isolation -> <AGY_CONTEXT_GRAPHS_ROOT>/<project>/context_graph.json
   2. Causal `PROVISIONAL -> SEALED -> OVERRIDDEN` mutation state machine (lifecycle.py)
   3. First-class governance tools:
        - semantica_list_projects
@@ -21,16 +22,78 @@ import logging
 import os
 import sys
 import threading
+import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 # Ensure sibling lifecycle.py is importable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import lifecycle as LC  # noqa: E402
-from semantica.context import ContextGraph  # noqa: E402
-from semantica_mcp.mcp import session as upstream_session  # noqa: E402
-from semantica_mcp.mcp.tools import TOOL_DEFINITIONS as UPSTREAM_TOOLS  # noqa: E402
+
+try:
+    from semantica.context import ContextGraph  # noqa: E402
+    from semantica_mcp.mcp import session as upstream_session  # noqa: E402
+    from semantica_mcp.mcp.tools import TOOL_DEFINITIONS as UPSTREAM_TOOLS  # noqa: E402
+    HAS_UPSTREAM_SEMANTICA = True
+except ImportError:
+    HAS_UPSTREAM_SEMANTICA = False
+
+    class ContextGraph:  # type: ignore[no-redef]
+        """Lightweight stdlib JSON ContextGraph fallback when optional PyPI `semantica` is not installed."""
+
+        def __init__(self, advanced_analytics: bool = True) -> None:
+            self.nodes: dict[str, dict[str, Any]] = {}
+            self.edges: list[dict[str, Any]] = []
+            self.decisions: dict[str, dict[str, Any]] = {}
+
+        def load_from_file(self, path: str) -> None:
+            raw = json.loads(Path(path).read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                self.nodes = dict(raw.get("nodes") or {})
+                self.edges = list(raw.get("edges") or [])
+                self.decisions = dict(raw.get("decisions") or {})
+
+        def save_to_file(self, path: str) -> None:
+            Path(path).write_text(
+                json.dumps({"nodes": self.nodes, "edges": self.edges, "decisions": self.decisions}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+        def record_decision(self, **kwargs: Any) -> str:
+            did = str(kwargs.get("decision_id") or f"dec-{uuid.uuid4().hex[:12]}")
+            self.decisions[did] = {"id": did, **kwargs}
+            self.nodes[did] = {"id": did, "type": "Decision", "properties": dict(kwargs)}
+            return did
+
+        def add_node(self, node_id: str, node_type: str = "Entity", properties: dict[str, Any] | None = None, **kw: Any) -> str:
+            self.nodes[node_id] = {"id": node_id, "type": node_type, "properties": {**(properties or {}), **kw}}
+            return node_id
+
+        def add_edge(self, source_id: str, target_id: str, edge_type: str = "RELATED_TO", properties: dict[str, Any] | None = None, **kw: Any) -> None:
+            self.edges.append({"source": source_id, "target": target_id, "type": edge_type, "properties": {**(properties or {}), **kw}})
+
+        def link_decisions(self, source_id: str, target_id: str, relation: str = "OVERRIDES", **kw: Any) -> None:
+            self.add_edge(source_id, target_id, edge_type=relation, properties=kw)
+
+        def state_at(self, timestamp: str = "") -> dict[str, Any]:
+            return {"timestamp": timestamp, "nodes": list(self.nodes.values()), "edges": list(self.edges)}
+
+        def find_nodes(self, **kwargs: Any) -> list[dict[str, Any]]:
+            return list(self.nodes.values())
+
+        def get_neighbors(self, node_id: str, **kwargs: Any) -> list[dict[str, Any]]:
+            out = []
+            for e in self.edges:
+                if e.get("source") == node_id and e.get("target") in self.nodes:
+                    out.append(self.nodes[e["target"]])
+                elif e.get("target") == node_id and e.get("source") in self.nodes:
+                    out.append(self.nodes[e["source"]])
+            return out
+
+    upstream_session = SimpleNamespace(_graph=None, _load_ok=False)  # type: ignore[assignment]
+    UPSTREAM_TOOLS: list[dict[str, Any]] = []  # type: ignore[no-redef]
 
 logging.basicConfig(stream=sys.stderr, level=logging.WARNING, format="%(name)s %(levelname)s %(message)s")
 log = logging.getLogger("antigravity.semantica.mcp")

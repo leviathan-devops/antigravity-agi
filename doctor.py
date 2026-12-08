@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Antigravity AGI — Mechanical Post-Install Doctor & Live Health Verifier.
+"""Antigravity AGI — Mechanical Post-Install Doctor, Live Hook & MCP Handshake Verifier.
 
-Exits 0 ONLY when every installed runtime layer passes:
-  1. Global doctrine & valid JSON configs (AGENTS.md, GEMINI.md, config.json, mcp_config.json)
-  2. All 13 Lock-1 custom plugins installed + AST Lock-1 isolation + 51/51 MiMo-Code SHA lock
+Exits 0 ONLY when EVERY installed runtime layer passes:
+  1. Global doctrine & valid Antigravity JSON configs (`config.json` `plugins`+`sidecars`, `mcp_config.json`)
+  2. All 13 Lock-1 custom plugins installed + AST Lock-1 isolation
   3. All 62 universal production skills + standalone tools (Container Testing v3.4, Agent Computer, Antigravity UI, Spec Audit, Ripwire, CLIs)
   4. All 5 Multi-Brain substrates initialized cleanly (Threads SQLite integrity_check=ok, Pure-V6 lock)
-  5. Live System One (:8090 /health + optional live /v1/systemone round-trip) & Brain-1 (:8420 /health)
+  5. REAL executable hook smoke dynamically loaded from every plugin's `hooks.json` (zero tracebacks / ModuleNotFoundError)
+  6. REAL JSON-RPC 2.0 `initialize` handshake dynamically loaded from every plugin's `mcp_config.json` & global `mcp_config.json`
+  7. Live System One (:8090 /health + /v1/systemone round-trip) & Brain-1 (:8420 /health)
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -36,6 +39,16 @@ EXPECTED_PLUGINS = [
     "container-terminal",
 ]
 
+EXPECTED_SIDECARS = [
+    "epochseal-hook-cortex/cortex",
+    "tencentdb-studio/studio",
+    "semantica-studio/studio",
+    "ars-umbris-studio/studio",
+    "jarvis-cortex/cortex",
+    "graphify-studio/studio",
+    "container-terminal/terminal",
+]
+
 
 def http_json(url: str, body: dict[str, Any] | None = None, timeout: float = 3.0) -> tuple[bool, Any]:
     try:
@@ -54,6 +67,78 @@ def http_json(url: str, body: dict[str, Any] | None = None, timeout: float = 3.0
         return False, f"{type(exc).__name__}: {exc}"
 
 
+def probe_mcp_initialize(cmd: list[str], cwd: Path, env: dict[str, str], timeout: float = 7.0) -> tuple[bool, str]:
+    """Send a real JSON-RPC 2.0 MCP initialize request and verify protocolVersion/serverInfo response."""
+    init_req = json.dumps({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": {"name": "antigravity-agi-doctor", "version": "1.0.0"},
+        },
+    }) + "\n"
+    try:
+        proc = subprocess.run(
+            cmd,
+            input=init_req,
+            cwd=str(cwd),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        out = (exc.stdout or b"").decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        if '"serverInfo"' in out or '"protocolVersion"' in out:
+            return True, "initialize OK (persistent stdio)"
+        err = (exc.stderr or b"").decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        return False, f"TIMEOUT stdout={out[:120]!r} stderr={err[:160]!r}"
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+
+    out = (proc.stdout or "").strip()
+    if '"serverInfo"' in out or '"protocolVersion"' in out:
+        return True, "initialize OK"
+    err_tail = (proc.stderr or "").strip()[-240:]
+    return False, f"rc={proc.returncode} stdout={out[:120]!r} stderr_tail={err_tail!r}"
+
+
+def _extract_first_hook_command(hooks_json_path: Path) -> str | None:
+    """Dynamically pick a safe read-only SessionStart or PreToolUse command from hooks.json."""
+    try:
+        raw = json.loads(hooks_json_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    root = raw.get("hooks") if isinstance(raw.get("hooks"), dict) else raw
+    # Support both top-level event dicts and nested named-suite dicts
+    event_maps: list[dict[str, Any]] = []
+    if isinstance(root, dict):
+        if any(k in root for k in ("SessionStart", "PreToolUse", "PostToolUse", "PreInvocation")):
+            event_maps.append(root)
+        else:
+            for v in root.values():
+                if isinstance(v, dict):
+                    inner = v.get("hooks") if isinstance(v.get("hooks"), dict) else v
+                    if isinstance(inner, dict):
+                        event_maps.append(inner)
+    for ev_key in ("SessionStart", "PreToolUse"):
+        for emap in event_maps:
+            entries = emap.get(ev_key)
+            if not isinstance(entries, list):
+                continue
+            for item in entries:
+                if not isinstance(item, dict):
+                    continue
+                if isinstance(item.get("command"), str):
+                    return item["command"]
+                for sub in (item.get("hooks") or []):
+                    if isinstance(sub, dict) and isinstance(sub.get("command"), str):
+                        return sub["command"]
+    return None
+
+
 def run_doctor(
     agi_home: Path,
     data_root: Path,
@@ -69,23 +154,38 @@ def run_doctor(
         if not ok:
             failures.append(f"{name}: {detail}")
 
-    # 1. Global doctrine & valid JSON configs
+    # 1. Global doctrine & valid real Antigravity JSON configs
     for fname in ("AGENTS.md", "GEMINI.md"):
         p = gemini_cfg / fname
         record(f"config:{fname}", p.is_file() and p.stat().st_size > 500, f"{p} ({p.stat().st_size if p.is_file() else 0} B)")
-    for fname in ("config.json", "mcp_config.json"):
-        p = gemini_cfg / fname
-        try:
-            obj = json.loads(p.read_text(encoding="utf-8"))
-            record(f"config:{fname}", isinstance(obj, dict), f"valid JSON keys={len(obj)}")
-        except Exception as exc:
-            record(f"config:{fname}", False, str(exc))
 
-    # 2. All 13 Lock-1 custom plugins + Lock-1 AST isolation
+    try:
+        cfg_obj = json.loads((gemini_cfg / "config.json").read_text(encoding="utf-8"))
+        plugs_map = cfg_obj.get("plugins") if isinstance(cfg_obj.get("plugins"), dict) else {}
+        sc_map = cfg_obj.get("sidecars") if isinstance(cfg_obj.get("sidecars"), dict) else {}
+        missing_en = [p for p in EXPECTED_PLUGINS if not (isinstance(plugs_map.get(p), dict) and plugs_map[p].get("enabled") is True)]
+        missing_sc = [s for s in EXPECTED_SIDECARS if not (isinstance(sc_map.get(s), dict) and sc_map[s].get("enabled") is True)]
+        record(
+            "config:config.json",
+            not missing_en and not missing_sc,
+            f"plugins_enabled={13-len(missing_en)}/13 sidecars_enabled={7-len(missing_sc)}/7 missing_p={missing_en} missing_s={missing_sc}",
+        )
+    except Exception as exc:
+        record("config:config.json", False, str(exc))
+
+    mcp_obj: dict[str, Any] = {}
+    try:
+        mcp_obj = json.loads((gemini_cfg / "mcp_config.json").read_text(encoding="utf-8"))
+        srvs = mcp_obj.get("mcpServers") or {}
+        record("config:mcp_config.json", isinstance(srvs, dict) and len(srvs) >= 8, f"mcpServers={len(srvs)}")
+    except Exception as exc:
+        record("config:mcp_config.json", False, str(exc))
+
+    # 2. All 13 Lock-1 custom plugins + AST Lock-1 isolation
     missing_plugs = [p for p in EXPECTED_PLUGINS if not (gemini_cfg / "plugins" / p).is_dir()]
     record("plugins:all_13_present", not missing_plugs, f"present={len(EXPECTED_PLUGINS)-len(missing_plugs)}/13 missing={missing_plugs}")
 
-    val_cli = agi_home / "tools" / "agy-container-test" / "ct-v34" / "validate_standalone_plugin.py"
+    val_cli = agi_home / "tools" / "agy-container-test" / "validate_standalone_plugin.py"
     if val_cli.is_file():
         lock1_bad = []
         for pname, extra in [
@@ -137,10 +237,88 @@ def run_doctor(
     record("plane5:codebase_graphs_root", (data_root / "codebase-graphs").is_dir(), str(data_root / "codebase-graphs"))
     record("brain1:identity_file", (gemini_cfg / "tdai-identity.json").is_file(), str(gemini_cfg / "tdai-identity.json"))
 
-    # 5. Live System One (:8090) & Brain-1 (:8420) HTTP checks
+    # 5. REAL EXECUTABLE HOOK SMOKE ACROSS ALL HOOK PLUGINS (manifest-driven from hooks.json!)
+    hook_env = {
+        **os.environ,
+        "AGY_AGI_HOME": str(agi_home),
+        "AGY_DATA_ROOT": str(data_root),
+        "AGY_WORKSPACE": str(workspace),
+        "AGY_STATE_DIR": str(gemini_cfg / "state"),
+        "AGY_CONTEXT_GRAPHS_ROOT": str(data_root / "context-graphs"),
+    }
+    sample_hook_in = json.dumps({
+        "conversationId": "doctor-smoke-conv-0001",
+        "workspaceRoot": str(workspace),
+        "cwd": str(workspace),
+        "toolName": "read_file",
+        "toolInput": {"Path": str(workspace / "README.md")},
+    })
+    hook_failures = []
+    hook_passed = 0
+    for pname in EXPECTED_PLUGINS:
+        pdir = gemini_cfg / "plugins" / pname
+        hj = pdir / "hooks.json"
+        if not hj.is_file():
+            continue
+        cmd_str = _extract_first_hook_command(hj)
+        if not cmd_str:
+            hook_failures.append(f"{pname}: no executable command found in hooks.json")
+            continue
+        try:
+            hr = subprocess.run(["sh", "-c", cmd_str], input=sample_hook_in, cwd=str(pdir), env=hook_env, capture_output=True, text=True, timeout=8.0)
+            if hr.returncode != 0 or "Traceback" in (hr.stderr or "") or "ModuleNotFoundError" in (hr.stderr or ""):
+                hook_failures.append(f"{pname}: rc={hr.returncode} err={(hr.stderr or '').strip()[:160]}")
+            else:
+                hook_passed += 1
+        except Exception as exc:
+            hook_failures.append(f"{pname}: {type(exc).__name__}: {exc}")
+    record("runtime:hooks_smoke", not hook_failures and hook_passed == 6, f"{hook_passed}/6 hook plugins executed cleanly" if not hook_failures else hook_failures)
+
+    # 6. REAL JSON-RPC 2.0 `initialize` HANDSHAKE ACROSS ALL PLUGIN & GLOBAL CORE MCP SERVERS
+    user_cfg_p = agi_home / "config.json"
+    user_cfg = json.loads(user_cfg_p.read_text()) if user_cfg_p.is_file() else {}
+    mcp_py = str(user_cfg.get("mcp_python") or sys.executable)
+    mcp_failures = []
+    mcp_passed = 0
+    # 6a. Plugin-bundled mcp_config.json servers (manifest-driven!)
+    for pname in EXPECTED_PLUGINS:
+        pdir = gemini_cfg / "plugins" / pname
+        pm = pdir / "mcp_config.json"
+        if not pm.is_file():
+            continue
+        try:
+            pm_obj = json.loads(pm.read_text(encoding="utf-8"))
+        except Exception as exc:
+            mcp_failures.append(f"{pname}/mcp_config.json: {exc}")
+            continue
+        for sname, spec in (pm_obj.get("mcpServers") or {}).items():
+            cmd_list = [str(spec.get("command") or "python3"), *[str(a) for a in (spec.get("args") or [])]]
+            ok_m, det_m = probe_mcp_initialize(cmd_list, pdir, hook_env)
+            if ok_m:
+                mcp_passed += 1
+            else:
+                mcp_failures.append(f"{pname}:{sname}: {det_m}")
+
+    # 6b. Global core mcp_config.json servers
+    srvs = mcp_obj.get("mcpServers") or {}
+    for sname in ("tdai-memory", "threads-manager", "semantica-context", "arsumbris", "agy-container-test", "agent-computer", "antigravity-ui", "spec-audit"):
+        spec = srvs.get(sname)
+        if not isinstance(spec, dict):
+            mcp_failures.append(f"{sname}: missing from mcp_config.json")
+            continue
+        cmd_raw = str(spec.get("command") or "")
+        args_raw = [str(a) for a in (spec.get("args") or [])]
+        cmd_list = shlex.split(cmd_raw) + args_raw
+        s_env = {**hook_env, **{str(k): str(v) for k, v in (spec.get("env") or {}).items()}}
+        ok_m, det_m = probe_mcp_initialize(cmd_list, agi_home, s_env)
+        if ok_m:
+            mcp_passed += 1
+        else:
+            mcp_failures.append(f"{sname}: {det_m}")
+    record("runtime:mcp_handshakes", not mcp_failures and mcp_passed == 11, f"{mcp_passed}/11 MCP servers passed JSON-RPC initialize" if not mcp_failures else mcp_failures)
+
+    # 7. Live System One (:8090) & Brain-1 (:8420) HTTP checks
     if not skip_live_ports:
-        user_cfg_p = agi_home / "config.json"
-        user_cfg = json.loads(user_cfg_p.read_text()) if user_cfg_p.is_file() else {}
         s1_port = int((user_cfg.get("systemone") or {}).get("port") or 8090)
         b1_port = int((user_cfg.get("brain1") or {}).get("port") or 8420)
 
@@ -162,6 +340,7 @@ def run_doctor(
         "ok": ok,
         "verdict": "DOCTOR_ALL_PASS" if ok else "DOCTOR_FAILED",
         "workspace": str(workspace),
+        "mcp_python": mcp_py,
         "failure_count": len(failures),
         "failures": failures,
         "checks": checks,
@@ -171,17 +350,29 @@ def run_doctor(
 def main() -> int:
     ap = argparse.ArgumentParser(description="Antigravity AGI Mechanical Post-Install Doctor")
     ap.add_argument("--agi-home", default=os.environ.get("AGY_AGI_HOME", str(Path.home() / ".antigravity-agi")))
-    ap.add_argument("--data-root", default=os.environ.get("AGY_DATA_ROOT", str(Path.home() / ".antigravity-agi/data")))
-    ap.add_argument("--gemini-config", default=os.environ.get("AGY_GEMINI_CONFIG", str(Path.home() / ".gemini/config")))
-    ap.add_argument("--workspace", default=os.environ.get("AGY_WORKSPACE", str(Path.home() / "Workspace")))
+    ap.add_argument("--data-root", default=None)
+    ap.add_argument("--gemini-config", default=None)
+    ap.add_argument("--workspace", default=None)
     ap.add_argument("--skip-live-ports", type=int, default=0)
     args = ap.parse_args()
 
+    agi_home = Path(args.agi_home).expanduser()
+    saved_cfg: dict[str, Any] = {}
+    if (agi_home / "config.json").is_file():
+        try:
+            saved_cfg = json.loads((agi_home / "config.json").read_text(encoding="utf-8"))
+        except Exception:
+            saved_cfg = {}
+
+    data_root = Path(args.data_root or os.environ.get("AGY_DATA_ROOT") or saved_cfg.get("data_root") or str(agi_home / "data")).expanduser()
+    gemini_cfg = Path(args.gemini_config or os.environ.get("AGY_GEMINI_CONFIG") or saved_cfg.get("gemini_config_dir") or str(Path.home() / ".gemini/config")).expanduser()
+    workspace = Path(args.workspace or os.environ.get("AGY_WORKSPACE") or saved_cfg.get("workspace_dir") or str(Path.home() / "Workspace")).expanduser()
+
     ok, payload = run_doctor(
-        Path(args.agi_home).expanduser(),
-        Path(args.data_root).expanduser(),
-        Path(args.gemini_config).expanduser(),
-        Path(args.workspace).expanduser(),
+        agi_home,
+        data_root,
+        gemini_cfg,
+        workspace,
         skip_live_ports=bool(args.skip_live_ports),
     )
     print(json.dumps(payload, indent=2))

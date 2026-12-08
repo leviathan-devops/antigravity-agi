@@ -22,6 +22,7 @@ BRAIN1_PORT="${BRAIN1_PORT:-8420}"
 DRY_RUN=0
 VERIFY_ONLY=0
 START_SERVICES=1
+SKIP_VENV=0
 
 usage() {
   cat <<EOF
@@ -35,7 +36,9 @@ Options:
   --systemone-model <id>      Override System One decision model ID (Claude/Anthropic strictly refused)
   --systemone-port <port>     Local System One proxy port (default: 8090)
   --brain1-mode <mode>        lite-sqlite (zero-Docker default) | docker
+  --brain1-port <port>        Local Brain-1 HTTP port (default: 8420)
   --skip-services             Install files & schemas without starting background services
+  --skip-venv                 Skip creating ~/.antigravity-agi/venv (use system python3)
   --dry-run                   Print planned actions without writing files
   --verify                    Run doctor.py verification only
   -h, --help                  Show help
@@ -51,7 +54,9 @@ while [[ $# -gt 0 ]]; do
     --systemone-model) SYS1_MODEL="${2:-}"; shift 2 ;;
     --systemone-port) SYS1_PORT="${2:-}"; shift 2 ;;
     --brain1-mode) BRAIN1_MODE="${2:-}"; shift 2 ;;
+    --brain1-port) BRAIN1_PORT="${2:-}"; shift 2 ;;
     --skip-services) START_SERVICES=0; shift ;;
+    --skip-venv) SKIP_VENV=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --verify) VERIFY_ONLY=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -108,7 +113,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   exit 0
 fi
 
-# 1. Create clean directory layout & back up existing user configs
+# 1. Create clean directory layout & back up existing user configs (portable across macOS/Linux/Docker/bwrap)
 TS="$(date +%Y%m%d-%H%M%S)"
 BACKUP_DIR="$AGI_HOME/backups/$TS"
 mkdir -p "$AGI_HOME" "$AGI_HOME/tools" "$AGI_HOME/systemone" "$AGI_HOME/brains" "$AGI_HOME/logs" "$BACKUP_DIR"
@@ -119,6 +124,46 @@ for f in AGENTS.md GEMINI.md config.json mcp_config.json; do
     cp -f "$GEMINI_CFG/$f" "$BACKUP_DIR/$f"
   fi
 done
+
+# 1b. Resolve Python runtime with `mcp<2` (FastMCP v1) + `yaml` for Python MCP servers
+VENV_PYTHON="$PYTHON_BIN"
+UV_BIN="$(command -v uv || ([ -x "$HOME/.local/bin/uv" ] && echo "$HOME/.local/bin/uv") || true)"
+if [[ "$SKIP_VENV" -eq 0 ]]; then
+  if "$PYTHON_BIN" -c "import mcp.server.fastmcp, yaml" >/dev/null 2>&1; then
+    VENV_PYTHON="$PYTHON_BIN"
+  else
+    VENV_DIR="$AGI_HOME/venv"
+    if [[ ! -x "$VENV_DIR/bin/python" ]]; then
+      echo "Creating managed Python MCP venv at $VENV_DIR..."
+      if [[ -n "$UV_BIN" ]]; then
+        "$UV_BIN" venv --python "$PYTHON_BIN" "$VENV_DIR" >/dev/null 2>&1 || "$PYTHON_BIN" -m venv "$VENV_DIR"
+      else
+        "$PYTHON_BIN" -m venv "$VENV_DIR"
+      fi
+    fi
+    if [[ -x "$VENV_DIR/bin/python" ]]; then
+      if ! "$VENV_DIR/bin/python" -c "import mcp.server.fastmcp, yaml" >/dev/null 2>&1; then
+        echo "Installing mcp<2 (FastMCP) + PyYAML into $VENV_DIR..."
+        if [[ -n "$UV_BIN" ]]; then
+          "$UV_BIN" pip install --python "$VENV_DIR/bin/python" --quiet "mcp>=1.2,<2" pyyaml || {
+            echo "WARNING: uv pip install failed; retrying with python -m pip..." >&2
+            "$VENV_DIR/bin/python" -m ensurepip --upgrade >/dev/null 2>&1 || true
+            "$VENV_DIR/bin/python" -m pip install --quiet --upgrade "mcp>=1.2,<2" pyyaml
+          }
+        else
+          "$VENV_DIR/bin/python" -m pip install --quiet --upgrade "mcp>=1.2,<2" pyyaml
+        fi
+      fi
+      if "$VENV_DIR/bin/python" -c "import mcp.server.fastmcp, yaml" >/dev/null 2>&1; then
+        VENV_PYTHON="$VENV_DIR/bin/python"
+      else
+        echo "MCP_VENV_FAILED: Failed to install mcp>=1.2,<2 and pyyaml into $VENV_DIR" >&2
+        exit 2
+      fi
+    fi
+  fi
+fi
+echo "  MCP Python:        ${VENV_PYTHON}"
 
 # 2. Copy System One proxy, Brains scripts, Standalone Tools, Plugins, Skills, and CLIs
 copy_tree() {
@@ -165,17 +210,18 @@ for cli in "$REPO_ROOT/bin/"*; do
 done
 
 # 3. Write user-local config.json & 0600 secrets.env template (never overwrites existing secrets)
-python3 - "$AGI_HOME" "$WORKSPACE_DIR" "$DATA_ROOT" "$GEMINI_CFG" "$SYS1_BACKEND" "$SYS1_MODEL" "$SYS1_PORT" "$BRAIN1_MODE" "$BRAIN1_PORT" <<'PY'
+python3 - "$AGI_HOME" "$WORKSPACE_DIR" "$DATA_ROOT" "$GEMINI_CFG" "$SYS1_BACKEND" "$SYS1_MODEL" "$SYS1_PORT" "$BRAIN1_MODE" "$BRAIN1_PORT" "$VENV_PYTHON" <<'PY'
 import json, os, sys
 from pathlib import Path
 
-agi_home, ws, data_root, gcfg, s1_be, s1_mod, s1_port, b1_mode, b1_port = sys.argv[1:10]
+agi_home, ws, data_root, gcfg, s1_be, s1_mod, s1_port, b1_mode, b1_port, venv_py = sys.argv[1:11]
 cfg_path = Path(agi_home) / "config.json"
 cfg = {
     "schema": "antigravity-agi.user-config.v1",
     "workspace_dir": ws,
     "data_root": data_root,
     "gemini_config_dir": gcfg,
+    "mcp_python": venv_py,
     "systemone": {
         "backend": s1_be,
         "model": s1_mod,
@@ -208,9 +254,9 @@ if not sec_path.exists():
     os.chmod(sec_path, 0o600)
 PY
 
-# 4. Render AGENTS.md, GEMINI.md, merge mcp_config.json, and merge config.json plugin enablement
-python3 - "$REPO_ROOT" "$AGI_HOME" "$WORKSPACE_DIR" "$DATA_ROOT" "$GEMINI_CFG" "$PYTHON_BIN" "$NODE_BIN" "$BUN_BIN" "$GRAPHIFY_BIN" <<'PY'
-import json, os, sys
+# 4. Render AGENTS.md, GEMINI.md, merge mcp_config.json, and merge REAL Antigravity config.json schema (plugins + sidecars)
+python3 - "$REPO_ROOT" "$AGI_HOME" "$WORKSPACE_DIR" "$DATA_ROOT" "$GEMINI_CFG" "$PYTHON_BIN" "$VENV_PYTHON" "$NODE_BIN" "$BUN_BIN" "$GRAPHIFY_BIN" <<'PY'
+import json, sys, uuid
 from pathlib import Path
 
 repo = Path(sys.argv[1])
@@ -218,7 +264,7 @@ agi_home = Path(sys.argv[2])
 ws = sys.argv[3]
 data_root = sys.argv[4]
 gcfg = Path(sys.argv[5])
-py_bin, node_bin, bun_bin, graphify_bin = sys.argv[6:10]
+py_bin, venv_py, node_bin, bun_bin, graphify_bin = sys.argv[6:11]
 
 repls = {
     "{{HOME}}": str(Path.home()),
@@ -228,6 +274,7 @@ repls = {
     "{{PLUGINS_DIR}}": str(gcfg / "plugins"),
     "{{TOOLS_DIR}}": str(agi_home / "tools"),
     "{{PYTHON_BIN}}": py_bin,
+    "{{VENV_PYTHON}}": venv_py,
     "{{NODE_BIN}}": node_bin,
     "{{BUN_BIN}}": bun_bin,
     "{{GRAPHIFY_BIN}}": graphify_bin,
@@ -256,7 +303,7 @@ merged_servers.update(new_mcp.get("mcpServers") or {})
 existing_mcp["mcpServers"] = merged_servers
 mcp_path.write_text(json.dumps(existing_mcp, indent=2) + "\n", encoding="utf-8")
 
-# Merge plugin enablement cleanly into ~/.gemini/config/config.json
+# Merge REAL Antigravity config.json schema: `plugins: {slug: {enabled: true}}` + `sidecars: {slug/panel: {enabled: true, schemaVersion: 1}}`
 enable_spec = json.loads((repo / "config/plugins_enable.json").read_text(encoding="utf-8"))
 cfg_path = gcfg / "config.json"
 cur_cfg = {}
@@ -265,17 +312,27 @@ if cfg_path.is_file():
         cur_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     except Exception:
         cur_cfg = {}
-enabled_map = cur_cfg.get("enabledPlugins")
-if isinstance(enabled_map, dict):
-    for p in enable_spec["enabledPlugins"]:
-        enabled_map[p] = True
-    cur_cfg["enabledPlugins"] = enabled_map
-else:
-    cur_list = list(enabled_map) if isinstance(enabled_map, list) else []
-    for p in enable_spec["enabledPlugins"]:
-        if p not in cur_list:
-            cur_list.append(p)
-    cur_cfg["enabledPlugins"] = cur_list
+
+plugins_map = cur_cfg.get("plugins")
+if not isinstance(plugins_map, dict):
+    plugins_map = {}
+for slug in enable_spec.get("plugins") or []:
+    entry = plugins_map.get(slug) if isinstance(plugins_map.get(slug), dict) else {}
+    entry["enabled"] = True
+    plugins_map[slug] = entry
+cur_cfg["plugins"] = plugins_map
+
+sidecars_map = cur_cfg.get("sidecars")
+if not isinstance(sidecars_map, dict):
+    sidecars_map = {}
+for sc_key in enable_spec.get("sidecars") or []:
+    sc = sidecars_map.get(sc_key) if isinstance(sidecars_map.get(sc_key), dict) else {}
+    sc.setdefault("projectId", str(uuid.uuid4()))
+    sc.setdefault("resolvedPermissions", {})
+    sc["schemaVersion"] = 1
+    sc["enabled"] = True
+    sidecars_map[sc_key] = sc
+cur_cfg["sidecars"] = sidecars_map
 cfg_path.write_text(json.dumps(cur_cfg, indent=2) + "\n", encoding="utf-8")
 PY
 
@@ -285,7 +342,7 @@ python3 "$AGI_HOME/brains/init_brains.py" \
   --gemini-config "$GEMINI_CFG" \
   --workspace "$WORKSPACE_DIR"
 
-# 6. Install OS service definitions (macOS launchd / Linux systemd --user) & start local services
+# 6. Install OS service definitions (macOS launchd / Linux systemd --user) & start local services with real /health check
 if [[ "$OS_NAME" == "Darwin" ]]; then
   LA_DIR="$HOME/Library/LaunchAgents"
   mkdir -p "$LA_DIR"
@@ -332,6 +389,15 @@ PLIST
     if [[ "$BRAIN1_MODE" == "lite-sqlite" ]]; then
       launchctl unload "$LA_DIR/com.antigravity-agi.brain1.plist" 2>/dev/null || true
       launchctl load "$LA_DIR/com.antigravity-agi.brain1.plist" 2>/dev/null || true
+    fi
+    sleep 1
+    if ! "$PYTHON_BIN" -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${SYS1_PORT}/health', timeout=0.5)" >/dev/null 2>&1; then
+      AGY_AGI_HOME="$AGI_HOME" nohup "$PYTHON_BIN" "$AGI_HOME/systemone/systemone_api_proxy.py" </dev/null >"$AGI_HOME/logs/systemone.log" 2>"$AGI_HOME/logs/systemone.err.log" &
+      echo $! > "$AGI_HOME/systemone.pid"
+    fi
+    if [[ "$BRAIN1_MODE" == "lite-sqlite" ]] && ! "$PYTHON_BIN" -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${BRAIN1_PORT}/health', timeout=0.5)" >/dev/null 2>&1; then
+      nohup "$PYTHON_BIN" "$AGI_HOME/brains/brain1_lite_server.py" --port "$BRAIN1_PORT" --db "$DATA_ROOT/brain1-lite.sqlite" </dev/null >"$AGI_HOME/logs/brain1.log" 2>"$AGI_HOME/logs/brain1.err.log" &
+      echo $! > "$AGI_HOME/brain1.pid"
     fi
   fi
 else
@@ -386,7 +452,6 @@ UNIT
       setsid "$PYTHON_BIN" "$AGI_HOME/brains/brain1_lite_server.py" --port "$BRAIN1_PORT" --db "$DATA_ROOT/brain1-lite.sqlite" </dev/null >"$AGI_HOME/logs/brain1.log" 2>"$AGI_HOME/logs/brain1.err.log" &
       echo $! > "$AGI_HOME/brain1.pid"
     fi
-    # Poll up to 4s for live /health readiness on both ports
     for _ in 1 2 3 4 5 6 7 8; do
       S1_UP=0; B1_UP=0
       "$PYTHON_BIN" -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${SYS1_PORT}/health', timeout=0.5)" >/dev/null 2>&1 && S1_UP=1 || true
@@ -403,7 +468,7 @@ UNIT
   fi
 fi
 
-echo "=== Running Post-Install Doctor Verification ==="
+echo "=== Running Post-Install Doctor Verification (Incl. Live Hook & MCP Handshake Smoke) ==="
 python3 "$AGI_HOME/doctor.py" \
   --agi-home "$AGI_HOME" \
   --data-root "$DATA_ROOT" \

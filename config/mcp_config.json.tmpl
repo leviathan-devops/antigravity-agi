@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "tdai-memory": {
-      "command": "{{PYTHON_BIN}}",
+      "command": "{{VENV_PYTHON}}",
       "args": ["{{PLUGINS_DIR}}/tencentdb-memory/scripts/tencentdb_memory_mcp_server.py"],
       "env": {
         "AGY_DATA_ROOT": "{{AGY_DATA_ROOT}}",
@@ -9,7 +9,7 @@
       }
     },
     "threads-manager": {
-      "command": "{{PYTHON_BIN}}",
+      "command": "{{VENV_PYTHON}}",
       "args": ["{{PLUGINS_DIR}}/jarvis-cortex/mcp/threads_mcp_server.py"],
       "env": {
         "AGY_THREADS_DB": "{{AGY_DATA_ROOT}}/threads/store.sqlite",
@@ -18,7 +18,7 @@
       }
     },
     "semantica-context": {
-      "command": "{{PYTHON_BIN}}",
+      "command": "{{VENV_PYTHON}}",
       "args": ["{{PLUGINS_DIR}}/semantica-studio/mcp/server.py"],
       "env": {
         "AGY_CONTEXT_GRAPHS_ROOT": "{{AGY_DATA_ROOT}}/context-graphs",
@@ -26,7 +26,7 @@
       }
     },
     "arsumbris": {
-      "command": "{{PYTHON_BIN}}",
+      "command": "{{VENV_PYTHON}}",
       "args": ["{{PLUGINS_DIR}}/ars-umbris-studio/mcp/arsumbris_mcp_server.py"],
       "env": {
         "AGY_KNOWLEDGE_GRAPHS_ROOT": "{{AGY_DATA_ROOT}}/knowledge-graphs",
@@ -54,7 +54,7 @@
       "args": ["{{TOOLS_DIR}}/antigravity-computer-use-mcp/server.mjs"]
     },
     "spec-audit": {
-      "command": "{{PYTHON_BIN}}",
+      "command": "{{VENV_PYTHON}}",
       "args": ["{{TOOLS_DIR}}/spec-audit-mcp/spec_audit_mcp_server.py"],
       "env": {
         "BUN_BIN": "{{BUN_BIN}}",

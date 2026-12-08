@@ -78,6 +78,12 @@ def main() -> int:
             violations.append(f"FORBIDDEN_FILE: {rel}")
             continue
 
+        # Also enforce zero personal/banned tokens inside relative file & directory names
+        for code, pat in FORBIDDEN_PATTERNS:
+            if code in {"HOST_USER_PATH", "PERSONAL_WORKSPACE", "PERSONAL_HANDLE", "PERSONAL_EMAIL", "PERSONAL_PROJECT_PLUTUS", "PERSONAL_PROJECT_PINEBOX", "CLAUDE_BANNED"}:
+                if pat.search(rel):
+                    violations.append(f"FORBIDDEN_FILENAME({code}): {rel}")
+
         if fp.suffix.lower() not in TEXT_EXTS and fp.parent.name != "bin" and fp.name != "computer":
             continue
 
@@ -143,7 +149,7 @@ def main() -> int:
         violations.append("MIMOCODE_PROVENANCE_SCRIPT_OR_DIR_MISSING")
 
     # Check Lock-1 standalone plugin isolation on hook plugins
-    val_cli = REPO / "tools" / "agy-container-test" / "ct-v34" / "validate_standalone_plugin.py"
+    val_cli = REPO / "tools" / "agy-container-test" / "validate_standalone_plugin.py"
     if val_cli.is_file():
         for pname, extra in [
             ("epochseal-continuity", ["--forbid-prefix", "tdai_"]),
