@@ -184,7 +184,8 @@ copy_tree "$REPO_ROOT/brains" "$AGI_HOME/brains"
 copy_tree "$REPO_ROOT/docker" "$AGI_HOME/docker"
 copy_tree "$REPO_ROOT/tools" "$AGI_HOME/tools"
 cp -f "$REPO_ROOT/doctor.py" "$AGI_HOME/doctor.py"
-chmod +x "$AGI_HOME/doctor.py" "$AGI_HOME/systemone/systemone_api_proxy.py" "$AGI_HOME/brains/init_brains.py" "$AGI_HOME/brains/brain1_lite_server.py"
+cp -f "$REPO_ROOT/uninstall.sh" "$AGI_HOME/uninstall.sh"
+chmod +x "$AGI_HOME/doctor.py" "$AGI_HOME/uninstall.sh" "$AGI_HOME/systemone/systemone_api_proxy.py" "$AGI_HOME/brains/init_brains.py" "$AGI_HOME/brains/brain1_lite_server.py"
 chmod +x "$AGI_HOME/tools/ripwire-mcp/ripwire_mcp_wrapper.sh" "$AGI_HOME/tools/agent-computer/computer" 2>/dev/null || true
 
 # Copy all 13 Lock-1 custom plugins (preserving any other unrelated user plugins)
@@ -340,7 +341,10 @@ PY
 python3 "$AGI_HOME/brains/init_brains.py" \
   --data-root "$DATA_ROOT" \
   --gemini-config "$GEMINI_CFG" \
-  --workspace "$WORKSPACE_DIR"
+  --workspace "$WORKSPACE_DIR" \
+  --brain1-port "$BRAIN1_PORT" \
+  --brain1-mode "$BRAIN1_MODE" \
+  --systemone-port "$SYS1_PORT"
 
 # 6. Install OS service definitions (macOS launchd / Linux systemd --user) & start local services with real /health check
 if [[ "$OS_NAME" == "Darwin" ]]; then

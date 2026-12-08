@@ -156,13 +156,13 @@ class Brain1LiteStore:
                         (fid, team_id, agent_id, user_id, content[:2000], "fact", meta, now),
                     )
                     ids.append(mid)
-                return {"code": 0, "ok": True, "data": {"message_ids": ids, "id": ids[0] if ids else ""}}
+                return {"code": 0, "ok": True, "data": {"accepted_ids": ids, "message_ids": ids, "id": ids[0] if ids else ""}}
 
             if route in {"/v3/conversation/query", "/v3/conversation/search"}:
                 rows = [
                     dict(r)
                     for r in con.execute(
-                        "SELECT id, role, content, metadata, created_at FROM conversations WHERE agent_id = ? ORDER BY created_at DESC LIMIT 200",
+                        "SELECT id, role, content, metadata, created_at AS timestamp, created_at FROM conversations WHERE agent_id = ? ORDER BY created_at DESC LIMIT 200",
                         (agent_id,),
                     ).fetchall()
                 ]
@@ -170,9 +170,13 @@ class Brain1LiteStore:
                 return {"code": 0, "ok": True, "data": {"items": matched, "messages": matched}}
 
             if route == "/v3/conversation/delete":
-                mid = str(body.get("id") or body.get("message_id") or "")
-                con.execute("DELETE FROM conversations WHERE id = ?", (mid,))
-                return {"code": 0, "ok": True, "data": {"deleted": mid}}
+                del_ids = body.get("message_ids")
+                if not isinstance(del_ids, list):
+                    single = str(body.get("id") or body.get("message_id") or "")
+                    del_ids = [single] if single else []
+                for mid in del_ids:
+                    con.execute("DELETE FROM conversations WHERE id = ?", (str(mid),))
+                return {"code": 0, "ok": True, "data": {"deleted": del_ids}}
 
             if route == "/v3/atomic/search":
                 rows = [
@@ -192,7 +196,7 @@ class Brain1LiteStore:
 
             if route == "/v3/scenario/ls":
                 rows = [dict(r) for r in con.execute("SELECT id, name, content, updated_at FROM scenarios WHERE agent_id = ? ORDER BY updated_at DESC", (agent_id,)).fetchall()]
-                return {"code": 0, "ok": True, "data": {"items": rows}}
+                return {"code": 0, "ok": True, "data": {"items": rows, "entries": rows}}
 
             if route == "/v3/scenario/write":
                 sid = str(body.get("id") or f"sc-{uuid.uuid4().hex[:10]}")

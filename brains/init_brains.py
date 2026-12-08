@@ -97,7 +97,14 @@ CREATE VIRTUAL TABLE IF NOT EXISTS kb_cards_fts USING fts5(id, title, body, tags
 """
 
 
-def init_all_brains(data_root: Path, gemini_cfg: Path, workspace_dir: Path) -> dict[str, str]:
+def init_all_brains(
+    data_root: Path,
+    gemini_cfg: Path,
+    workspace_dir: Path,
+    brain1_port: int = 8420,
+    brain1_mode: str = "lite-sqlite",
+    systemone_port: int = 8090,
+) -> dict[str, str]:
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     state_dir = gemini_cfg / "state"
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -106,24 +113,59 @@ def init_all_brains(data_root: Path, gemini_cfg: Path, workspace_dir: Path) -> d
 
     report: dict[str, str] = {}
 
-    # Brain 1 — Local identity (fresh unique UUIDs per user/device, 0600 perms) + blank KB catalog
+    # Brain 1 — Local admin key + schema-exact tdai-identity.json (fresh unique UUIDs per user/device, 0600 perms)
+    admin_key_path = gemini_cfg / "tdai-admin.key"
+    if not admin_key_path.exists() or not admin_key_path.read_text(encoding="utf-8").strip():
+        admin_key_path.write_text(f"local-{secrets.token_hex(24)}\n", encoding="utf-8")
+        os.chmod(admin_key_path, 0o600)
+
+    core_url = f"http://127.0.0.1:{brain1_port}"
+    kn_url = core_url if brain1_mode == "lite-sqlite" else "http://127.0.0.1:8421"
     ident_path = gemini_cfg / "tdai-identity.json"
     if not ident_path.exists():
         ident = {
             "schema": "antigravity.tdai-identity.v1",
             "profile": "antigravity-swe",
-            "base_url": "http://127.0.0.1:8420",
+            "service_id": "default",
+            "core": core_url,
+            "knowledge_url": kn_url,
+            "panel_url": core_url,
+            "admin_key_file": str(admin_key_path),
             "team_id": f"team-{uuid.uuid4().hex[:12]}",
+            "team_name": "antigravity-swe",
             "agent_id": f"agy-{uuid.uuid4().hex[:12]}",
+            "agent_name": "antigravity-agent",
+            "task_id": f"task-{uuid.uuid4().hex[:12]}",
             "user_id": f"user-{uuid.uuid4().hex[:12]}",
-            "user_key": f"local-{secrets.token_hex(24)}",
+            "default_session_id": "antigravity-shared-workspace",
             "created_at": now_iso,
         }
         ident_path.write_text(json.dumps(ident, indent=2) + "\n", encoding="utf-8")
         os.chmod(ident_path, 0o600)
         report["brain1_identity"] = f"created ({ident_path})"
     else:
-        report["brain1_identity"] = f"preserved ({ident_path})"
+        # Idempotently repair/update endpoints & required keys while preserving existing UUIDs
+        try:
+            ident = json.loads(ident_path.read_text(encoding="utf-8"))
+        except Exception:
+            ident = {}
+        ident.setdefault("schema", "antigravity.tdai-identity.v1")
+        ident.setdefault("profile", "antigravity-swe")
+        ident.setdefault("service_id", "default")
+        ident["core"] = core_url
+        ident["knowledge_url"] = kn_url
+        ident["panel_url"] = core_url
+        ident["admin_key_file"] = str(admin_key_path)
+        ident.setdefault("team_id", f"team-{uuid.uuid4().hex[:12]}")
+        ident.setdefault("team_name", "antigravity-swe")
+        ident.setdefault("agent_id", f"agy-{uuid.uuid4().hex[:12]}")
+        ident.setdefault("agent_name", "antigravity-agent")
+        ident.setdefault("task_id", f"task-{uuid.uuid4().hex[:12]}")
+        ident.setdefault("user_id", f"user-{uuid.uuid4().hex[:12]}")
+        ident.setdefault("default_session_id", "antigravity-shared-workspace")
+        ident_path.write_text(json.dumps(ident, indent=2) + "\n", encoding="utf-8")
+        os.chmod(ident_path, 0o600)
+        report["brain1_identity"] = f"synced ({ident_path})"
 
     kb_db = state_dir / "tdai-kb-catalog.sqlite"
     con = sqlite3.connect(str(kb_db))
@@ -134,17 +176,18 @@ def init_all_brains(data_root: Path, gemini_cfg: Path, workspace_dir: Path) -> d
     con.close()
     report["brain1_kb_catalog"] = f"ready ({kb_db})"
 
-    # Pure-V6 EpochSeal config lock (V7 Semantica OFF by default)
+    # Pure-V6 EpochSeal config lock (V7 Semantica OFF by default, synced to installed System One port)
     es_cfg = state_dir / "epochseal_config.json"
-    if not es_cfg.exists():
-        es_cfg.write_text(
-            json.dumps({
-                "schema": "antigravity.epochseal.config.v1",
-                "enableSemanticaV7": False,
-                "systemOneUrl": "http://127.0.0.1:8090/v1/systemone",
-            }, indent=2) + "\n",
-            encoding="utf-8",
-        )
+    es_obj = {}
+    if es_cfg.exists():
+        try:
+            es_obj = json.loads(es_cfg.read_text(encoding="utf-8"))
+        except Exception:
+            es_obj = {}
+    es_obj["schema"] = "antigravity.epochseal.config.v1"
+    es_obj["enableSemanticaV7"] = False
+    es_obj["systemOneUrl"] = f"http://127.0.0.1:{systemone_port}/v1/systemone"
+    es_cfg.write_text(json.dumps(es_obj, indent=2) + "\n", encoding="utf-8")
     report["epochseal_v6_lock"] = f"enableSemanticaV7=false ({es_cfg})"
 
     # Brain 2 — Ars Umbris blank canonical graph root + proposal mailbox
@@ -201,12 +244,18 @@ def main() -> int:
     ap.add_argument("--data-root", default=os.environ.get("AGY_DATA_ROOT", str(Path.home() / ".antigravity-agi/data")))
     ap.add_argument("--gemini-config", default=os.environ.get("AGY_GEMINI_CONFIG", str(Path.home() / ".gemini/config")))
     ap.add_argument("--workspace", default=os.environ.get("AGY_WORKSPACE", str(Path.home() / "Workspace")))
+    ap.add_argument("--brain1-port", type=int, default=int(os.environ.get("BRAIN1_PORT", "8420")))
+    ap.add_argument("--brain1-mode", default=os.environ.get("BRAIN1_MODE", "lite-sqlite"))
+    ap.add_argument("--systemone-port", type=int, default=int(os.environ.get("SYSTEMONE_PORT", "8090")))
     args = ap.parse_args()
 
     res = init_all_brains(
         Path(args.data_root).expanduser(),
         Path(args.gemini_config).expanduser(),
         Path(args.workspace).expanduser(),
+        brain1_port=args.brain1_port,
+        brain1_mode=args.brain1_mode,
+        systemone_port=args.systemone_port,
     )
     print(json.dumps({"ok": True, "brains": res}, indent=2))
     return 0

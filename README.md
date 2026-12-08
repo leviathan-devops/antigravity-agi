@@ -181,6 +181,6 @@ Once `doctor.py` passes `100%`, give the human a short, warm, jargon-free messag
 ## Rollback / Uninstall Anytime
 
 ```bash
-bash ~/.antigravity-agi/repo/uninstall.sh
+bash ~/.antigravity-agi/uninstall.sh
 ```
 Stops the local helper services and restores your original backed-up `~/.gemini/config/` files while keeping your personal data folder safe.

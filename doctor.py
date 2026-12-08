@@ -235,7 +235,20 @@ def run_doctor(
     record("brain4:semantica_blank_registry", reg_ok, str(data_root / "context-graphs"))
     record("brain2:arsumbris_blank_root", (data_root / "knowledge-graphs").is_dir() and (data_root / "au-mailbox").is_dir(), str(data_root / "knowledge-graphs"))
     record("plane5:codebase_graphs_root", (data_root / "codebase-graphs").is_dir(), str(data_root / "codebase-graphs"))
-    record("brain1:identity_file", (gemini_cfg / "tdai-identity.json").is_file(), str(gemini_cfg / "tdai-identity.json"))
+    ident_p = gemini_cfg / "tdai-identity.json"
+    ident_ok = False
+    ident_detail = str(ident_p)
+    if ident_p.is_file():
+        try:
+            id_obj = json.loads(ident_p.read_text(encoding="utf-8"))
+            req_k = ("core", "admin_key_file", "team_id", "agent_id", "user_id")
+            miss_k = [k for k in req_k if not id_obj.get(k)]
+            key_ok = bool(id_obj.get("admin_key_file")) and Path(str(id_obj["admin_key_file"])).expanduser().is_file()
+            ident_ok = (not miss_k) and key_ok
+            ident_detail = f"{ident_p} core={id_obj.get('core')} key_ok={key_ok} missing={miss_k}"
+        except Exception as exc:
+            ident_detail = f"{ident_p}: {exc}"
+    record("brain1:identity_file", ident_ok, ident_detail)
 
     # 5. REAL EXECUTABLE HOOK SMOKE ACROSS ALL HOOK PLUGINS (manifest-driven from hooks.json!)
     hook_env = {
@@ -334,6 +347,25 @@ def run_doctor(
 
         b1_ok, b1_detail = http_json(f"http://127.0.0.1:{b1_port}/health")
         record("live:brain1_health", b1_ok and isinstance(b1_detail, dict) and b1_detail.get("ok") is True, b1_detail)
+
+        # Also prove real Brain-1 tencentdb_client.health() contract (catches tdai-identity.json key mismatches)
+        tdai_client_dir = gemini_cfg / "plugins" / "tencentdb-memory" / "scripts"
+        if tdai_client_dir.is_dir():
+            th_res = subprocess.run(
+                [sys.executable, "-c", "import sys, json; sys.path.insert(0, sys.argv[1]); import tencentdb_client as c; print(json.dumps(c.health()))", str(tdai_client_dir)],
+                env={**hook_env, "AGY_TDAI_IDENTITY_PATH": str(gemini_cfg / "tdai-identity.json")},
+                capture_output=True, text=True, timeout=5.0,
+            )
+            th_ok = False
+            th_det: Any = (th_res.stderr or th_res.stdout or "").strip()[-240:]
+            if th_res.returncode == 0:
+                try:
+                    th_obj = json.loads(th_res.stdout)
+                    th_ok = isinstance(th_obj.get("core"), dict) and th_obj["core"].get("status") == "ok"
+                    th_det = th_obj
+                except Exception as exc:
+                    th_det = str(exc)
+            record("live:brain1_tdai_client_health", th_ok, th_det)
 
     ok = len(failures) == 0
     return ok, {
