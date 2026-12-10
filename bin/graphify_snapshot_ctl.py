@@ -1,4 +1,4 @@
-#!~/.local/share/uv/tools/graphifyy/bin/python
+#!/usr/bin/env python3
 """Multi-Snapshot Graphify Codebase Graph Manager & Graph-vs-Graph Auditor.
 
 Manages isolated per-project codebase graph snapshots under:

@@ -22,10 +22,22 @@ const BIND_HOST = '127.0.0.1';
 const SIDECAR_PORT = Number(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || 0);
 const UI_TOKEN = process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '';
 
+function _resolveDataRoot() {
+  if (process.env.AGY_DATA_ROOT) return process.env.AGY_DATA_ROOT;
+  try {
+    const cfgp = join(homedir(), '.antigravity-agi', 'config.json');
+    if (existsSync(cfgp)) {
+      const cfg = JSON.parse(readFileSync(cfgp, 'utf-8'));
+      if (cfg?.data_root) return String(cfg.data_root);
+    }
+  } catch {}
+  return join(homedir(), '.antigravity-agi', 'data');
+}
+
 const CODEBASE_GRAPHS_ROOT =
   process.env.AGY_CODEBASE_GRAPHS_ROOT ||
-  '~/Workspace/CODEBASE_GRAPHS';
-const CTL_BIN = '~/.antigravity-agi/data/bin/graphify_snapshot_ctl.py';
+  join(_resolveDataRoot(), 'codebase-graphs');
+const CTL_BIN = join(homedir(), '.local', 'bin', 'graphify_snapshot_ctl.py');
 const PRELOAD_PATH = join(homedir(), '.gemini', 'antigravity', 'lib', 'node_modules', 'sidecar_sdk', 'preload.js');
 const PRELOAD_JS = existsSync(PRELOAD_PATH) ? readFileSync(PRELOAD_PATH, 'utf-8') : '';
 

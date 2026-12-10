@@ -20,12 +20,24 @@ const BIND_HOST = '127.0.0.1';
 const SIDECAR_PORT = Number(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || 0);
 const UI_TOKEN = process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '';
 
+function _resolveDataRoot() {
+  if (process.env.AGY_DATA_ROOT) return process.env.AGY_DATA_ROOT;
+  try {
+    const cfgp = join(homedir(), '.antigravity-agi', 'config.json');
+    if (existsSync(cfgp)) {
+      const cfg = JSON.parse(readFileSync(cfgp, 'utf-8'));
+      if (cfg?.data_root) return String(cfg.data_root);
+    }
+  } catch {}
+  return join(homedir(), '.antigravity-agi', 'data');
+}
+
 const CONTEXT_GRAPHS_ROOT =
   process.env.AGY_CONTEXT_GRAPHS_ROOT ||
-  '~/Workspace/CONTEXT_GRAPHS';
+  join(_resolveDataRoot(), 'context-graphs');
 const EXPLORER_BIN =
   process.env.SEMANTICA_EXPLORER_BIN ||
-  '~/.local/share/semantica/venv/bin/semantica-explorer';
+  join(homedir(), '.local', 'share', 'semantica', 'venv', 'bin', 'semantica-explorer');
 const IDLE_REAP_MS = Number(process.env.EXPLORER_IDLE_REAP_SEC || 1800) * 1000;
 const PRELOAD_PATH = join(homedir(), '.gemini', 'antigravity', 'lib', 'node_modules', 'sidecar_sdk', 'preload.js');
 const PRELOAD_JS = existsSync(PRELOAD_PATH) ? readFileSync(PRELOAD_PATH, 'utf-8') : '';

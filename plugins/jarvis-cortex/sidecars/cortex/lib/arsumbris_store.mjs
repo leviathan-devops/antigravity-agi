@@ -4,15 +4,20 @@ import { homedir } from 'node:os';
 import { basename, extname, join, relative } from 'node:path';
 import { redactValue } from './redact.mjs';
 
+function loadAgiConfig() {
+  try {
+    const p = join(homedir(), '.antigravity-agi', 'config.json');
+    if (existsSync(p)) return JSON.parse(readFileSync(p, 'utf-8'));
+  } catch {}
+  return {};
+}
+const _AGI_CFG = loadAgiConfig();
+const _DATA_ROOT = process.env.AGY_DATA_ROOT || _AGI_CFG.data_root || join(homedir(), '.antigravity-agi', 'data');
 const KG_ROOT =
-  process.env.AU_KG_ROOT || '~/Workspace/KNOWLEDGE_GRAPHS';
+  process.env.AU_KG_ROOT || join(_DATA_ROOT, 'knowledge-graphs');
 const AU_RUN_DIR = join(homedir(), '.arsumbris', 'au-engine', 'run');
 
-const EXTRA_IN_PROJECT_GRAPHS = {
-  'jarvis-intelligence': '~/Workspace/jarvis-intelligence/graph/au',
-  'canvas-app-au': '~/Workspace/CANVAS_APP/graph/canvas-app-au',
-  example-project: '~/Workspace/example-project/MASTER_CONTEXT',
-};
+const EXTRA_IN_PROJECT_GRAPHS = {};
 
 const SKIP_DIRS = new Set([
   '.git',

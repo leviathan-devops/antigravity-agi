@@ -1,11 +1,20 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { redactValue } from './redact.mjs';
 
-const RSI_DIR = '~/.antigravity-agi/data/rsi-circuit';
-const PROFILE_PATH = '~/.antigravity-agi/data/docs/OPERATOR_COGNITIVE_PROFILE_V1.md';
-const DOCS_DIR = '~/.antigravity-agi/data/docs';
-const REPORTS_DIR = '~/.antigravity-agi/data/reports';
+function _loadAgiCfg() {
+  try {
+    const p = join(homedir(), '.antigravity-agi', 'config.json');
+    if (existsSync(p)) return JSON.parse(readFileSync(p, 'utf-8'));
+  } catch {}
+  return {};
+}
+const _DATA_ROOT = process.env.AGY_DATA_ROOT || _loadAgiCfg().data_root || join(homedir(), '.antigravity-agi', 'data');
+const RSI_DIR = join(_DATA_ROOT, 'rsi-circuit');
+const PROFILE_PATH = join(_DATA_ROOT, 'docs', 'OPERATOR_COGNITIVE_PROFILE_V1.md');
+const DOCS_DIR = join(_DATA_ROOT, 'docs');
+const REPORTS_DIR = join(_DATA_ROOT, 'reports');
 
 function listMarkdownDir(dir) {
   if (!existsSync(dir)) return [];

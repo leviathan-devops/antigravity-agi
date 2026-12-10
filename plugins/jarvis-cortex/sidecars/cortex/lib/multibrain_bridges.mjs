@@ -1,15 +1,25 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
+
+function _loadAgiCfg() {
+  try {
+    const p = join(homedir(), '.antigravity-agi', 'config.json');
+    if (existsSync(p)) return JSON.parse(readFileSync(p, 'utf-8'));
+  } catch {}
+  return {};
+}
+const _DATA_ROOT = process.env.AGY_DATA_ROOT || _loadAgiCfg().data_root || join(homedir(), '.antigravity-agi', 'data');
 
 const CONTEXT_GRAPHS_ROOT =
   process.env.AGY_CONTEXT_GRAPHS_ROOT ||
-  '~/Workspace/CONTEXT_GRAPHS';
+  join(_DATA_ROOT, 'context-graphs');
 const CODEBASE_GRAPHS_ROOT =
   process.env.AGY_CODEBASE_GRAPHS_ROOT ||
-  '~/Workspace/CODEBASE_GRAPHS';
+  join(_DATA_ROOT, 'codebase-graphs');
 const AU_GRAPHS_ROOT =
   process.env.AGY_AU_GRAPHS_ROOT ||
-  '~/Workspace/KNOWLEDGE_GRAPHS';
+  join(_DATA_ROOT, 'knowledge-graphs');
 
 function readJsonSafe(p) {
   try {

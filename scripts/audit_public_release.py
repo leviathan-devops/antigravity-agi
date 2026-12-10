@@ -112,6 +112,9 @@ def main() -> int:
                 ln_no = scan_txt[: m.start()].count("\n") + 1
                 violations.append(f"{code}: {rel}:{ln_no} -> {m.group(0)!r}")
 
+        if txt.startswith("#!~/"):
+            violations.append(f"INVALID_TILDE_SHEBANG: {rel}:1 -> {txt.splitlines()[0][:80]}")
+
         # Check for unexpanded Path("~/...") or open("~/...") in Python or literal "~/..." in Node/TS code
         if fp.suffix == ".py" and rel != "scripts/audit_public_release.py":
             for m in re.finditer(r'Path\s*\(\s*["\']~/', txt):
@@ -123,16 +126,24 @@ def main() -> int:
                     ln_no = txt[: m.start()].count("\n") + 1
                     tilde_warnings.append(f"PY_UNEXPANDED_TILDE: {rel}:{ln_no} -> {line.strip()[:100]}")
         elif fp.suffix in {".js", ".mjs", ".ts"} and "mimocode-memory-core/" not in rel:
-            for m in re.finditer(r'(?:readFileSync|writeFileSync|existsSync|mkdirSync|resolve|join)\s*\([^)]*["\']~/', txt):
+            for m in re.finditer(r'(?:readFileSync|writeFileSync|existsSync|mkdirSync|resolve|join|pathToFileURL)\s*\([^)]*["\']~/', txt):
                 ln_no = txt[: m.start()].count("\n") + 1
                 tilde_warnings.append(f"JS_UNEXPANDED_TILDE: {rel}:{ln_no} -> {m.group(0)[:100]}")
+            if fp.suffix == ".mjs":
+                for m in re.finditer(r'(?:=|\|\|)\s*["\']~/', txt):
+                    ln_no = txt[: m.start()].count("\n") + 1
+                    tilde_warnings.append(f"JS_ASSIGN_UNEXPANDED_TILDE: {rel}:{ln_no} -> {m.group(0)[:100]}")
 
-        # Syntax check Python (AST-only, zero __pycache__ creation) & Bash
+        # Syntax check Python (AST-only, zero __pycache__ creation), JS/MJS (`node --check`), & Bash
         if fp.suffix == ".py":
             try:
                 ast.parse(txt, filename=rel)
             except SyntaxError as exc:
                 violations.append(f"PY_SYNTAX_ERROR: {rel}:{exc.lineno}: {exc.msg}")
+        elif fp.suffix in {".js", ".mjs"} and "mimocode-memory-core/" not in rel:
+            res = subprocess.run(["node", "--check", str(fp)], capture_output=True, text=True)
+            if res.returncode != 0:
+                violations.append(f"JS_SYNTAX_ERROR: {rel}: {(res.stderr or res.stdout).strip()[:160]}")
         elif fp.suffix == ".sh":
             res = subprocess.run(["bash", "-n", str(fp)], capture_output=True, text=True)
             if res.returncode != 0:

@@ -56,13 +56,27 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const UPSTREAM_APP_DIR = '~/arsumbris/au-host/app';
+function _resolveDataRoot() {
+  if (process.env.AGY_DATA_ROOT) return process.env.AGY_DATA_ROOT;
+  try {
+    const cfgp = path.join(os.homedir(), '.antigravity-agi', 'config.json');
+    if (fs.existsSync(cfgp)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgp, 'utf-8'));
+      if (cfg?.data_root) return String(cfg.data_root);
+    }
+  } catch {}
+  return path.join(os.homedir(), '.antigravity-agi', 'data');
+}
+
+const _DATA_ROOT = _resolveDataRoot();
+const UPSTREAM_APP_DIR = process.env.AU_HOST_APP_DIR || path.join(os.homedir(), 'arsumbris', 'au-host', 'app');
 const RENDERER_DIR = path.join(UPSTREAM_APP_DIR, 'out', 'renderer');
 const SHARED_DEPS_DIR = path.join(UPSTREAM_APP_DIR, 'shared-deps', 'dist');
 const SHIM_PATH = path.join(__dirname, 'lib', 'window_main_shim.js');
 
 const UI_TOKEN = process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '';
-const INITIAL_ENTRY = process.env.AU_ENTRY || '~/.antigravity-agi/data/au-host-workspace';
+const INITIAL_ENTRY = process.env.AU_ENTRY || path.join(_DATA_ROOT, 'knowledge-graphs');
+const AU_MAILBOX_DIR = path.join(_DATA_ROOT, 'au-mailbox');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -682,9 +696,62 @@ const httpServer = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/' || pathname === '/index.html') {
-      const html = renderVerbatimIndexHtml(reqTok);
+      const rendererIndex = path.join(RENDERER_DIR, 'index.html');
+      if (fs.existsSync(rendererIndex)) {
+        const html = renderVerbatimIndexHtml(reqTok);
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(html);
+        return;
+      }
+      // Clean built-in Brain-2 Ars Umbris Canonical Knowledge Studio UI when external au-host renderer is not installed
+      const graphs = [];
+      try {
+        if (fs.existsSync(INITIAL_ENTRY)) {
+          for (const ent of fs.readdirSync(INITIAL_ENTRY, { withFileTypes: true })) {
+            if (ent.isDirectory() && !ent.name.startsWith('.')) graphs.push(ent.name);
+          }
+        }
+      } catch {}
+      const proposals = [];
+      try {
+        if (fs.existsSync(AU_MAILBOX_DIR)) {
+          for (const ent of fs.readdirSync(AU_MAILBOX_DIR)) {
+            if (!ent.startsWith('.')) proposals.push(ent);
+          }
+        }
+      } catch {}
+      const preloadSrc = reqTok ? `/preload.js?token=${encodeURIComponent(reqTok)}` : '/preload.js';
+      const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const graphItems = graphs.length
+        ? graphs.map((g) => `<li class="pill">${esc(g)}</li>`).join('')
+        : '<li class="muted">No canonical knowledge graphs created yet — initialize your first domain graph under <code>knowledge-graphs/&lt;slug&gt;/</code> or call <code>au_propose_append</code>.</li>';
+      const propItems = proposals.length
+        ? proposals.map((p) => `<li class="pill">${esc(p)}</li>`).join('')
+        : '<li class="muted">Proposal mailbox empty (0 pending proposals).</li>';
+      const fallbackHtml = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Ars Umbris Studio · Brain 2</title>
+<script src="${preloadSrc}"></script>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #0b1120; color: #e2e8f0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; padding: 20px; }
+  h1 { margin: 0 0 6px; font-size: 18px; color: #a78bfa; }
+  .sub { color: #94a3b8; font-size: 12px; margin-bottom: 18px; }
+  .card { background: #0f172a; border: 1px solid #1e293b; border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; }
+  .card h2 { margin: 0 0 8px; font-size: 13px; color: #cbd5e1; text-transform: uppercase; letter-spacing: 0.05em; }
+  ul { list-style: none; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill { background: #1e1b4b; border: 1px solid #4338ca; color: #c4b5fd; border-radius: 999px; padding: 4px 10px; font-size: 12px; }
+  .muted { color: #64748b; font-size: 12px; }
+  code { background: #1e293b; color: #38bdf8; padding: 1px 5px; border-radius: 4px; font-size: 11px; }
+  .badge { display: inline-block; background: #064e3b; color: #6ee7b7; border: 1px solid #047857; border-radius: 999px; padding: 2px 8px; font-size: 11px; margin-left: 8px; }
+</style></head><body>
+  <h1>Ars Umbris Canonical Knowledge Studio <span class="badge">Brain 2 · Ready</span></h1>
+  <div class="sub">Isolated canonical belief &amp; episode library · Root: <code>${esc(INITIAL_ENTRY)}</code></div>
+  <div class="card"><h2>Canonical Graphs (${graphs.length})</h2><ul>${graphItems}</ul></div>
+  <div class="card"><h2>Proposal Mailbox (${proposals.length})</h2><ul>${propItems}</ul></div>
+  <div class="card"><h2>MCP Verbs Ready</h2><div class="muted">Use <code>au_list_graphs</code>, <code>au_overview</code>, <code>au_search</code>, <code>au_read_card</code>, <code>au_neighbors</code>, and <code>au_propose_append</code> directly in Antigravity chat.</div></div>
+</body></html>`;
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(html);
+      res.end(fallbackHtml);
       return;
     }
 

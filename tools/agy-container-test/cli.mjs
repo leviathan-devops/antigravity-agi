@@ -1,4 +1,4 @@
-#!~/.local/bin/node
+#!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { executeAction } from "./core.mjs";

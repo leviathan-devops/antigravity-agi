@@ -11,12 +11,20 @@ const execFileAsync = promisify(execFile);
 // Post-2026-11-25 Cutover:
 // - AGY_DB is the ONLY writable Threads store (origin='antigravity', mirrored under Workspace/THREADS/antigravity/).
 // - AETHER_RO_DB is strictly READ-ONLY historical Aether context (omp + mimocode).
+function _loadAgiCfg() {
+  try {
+    const p = join(homedir(), '.antigravity-agi', 'config.json');
+    if (existsSync(p)) return JSON.parse(readFileSync(p, 'utf-8'));
+  } catch {}
+  return {};
+}
+const _DATA_ROOT = process.env.AGY_DATA_ROOT || _loadAgiCfg().data_root || join(homedir(), '.antigravity-agi', 'data');
 const AGY_DB =
-  process.env.AGY_THREADS_DB || '~/.antigravity-agi/data/threads/store.sqlite';
+  process.env.AGY_THREADS_DB || join(_DATA_ROOT, 'threads', 'store.sqlite');
 const AETHER_RO_DB =
   process.env.AETHER_THREADS_RO_DB || join(homedir(), '.omp', 'threads', 'store.sqlite');
 const AGY_THREADS_CLI =
-  process.env.AGY_THREADS_CLI || '~/.antigravity-agi/data/bin/agy-threads';
+  process.env.AGY_THREADS_CLI || join(homedir(), '.local', 'bin', 'agy-threads');
 
 function computeStaleness(updatedAtMs, status) {
   if (status === 'closed') return { label: 'closed', level: 'closed', ageDays: null };

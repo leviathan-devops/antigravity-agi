@@ -15,11 +15,22 @@ const BIND_HOST = '127.0.0.1';
 const SIDECAR_PORT = Number(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || 0);
 const UI_TOKEN = process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '';
 
+function _loadJsonSafe(p) {
+  try {
+    if (existsSync(p)) return JSON.parse(readFileSync(p, 'utf-8'));
+  } catch {}
+  return {};
+}
+const AGI_CFG = _loadJsonSafe(join(homedir(), '.antigravity-agi', 'config.json'));
+const TDAI_ID = _loadJsonSafe(join(homedir(), '.gemini', 'config', 'tdai-identity.json'));
+const BRAIN1_MODE = String(AGI_CFG?.brain1?.mode || 'lite-sqlite');
+const BRAIN1_CORE_URL = String(TDAI_ID?.core || `http://127.0.0.1:${AGI_CFG?.brain1?.port || 8420}`).replace(/\/+$/, '');
+
 const UPSTREAM_HOST = '127.0.0.1';
 const UPSTREAM_PORT = Number(process.env.TDAI_MEMORY_PANEL_PORT || 8125);
 const UPSTREAM_ORIGIN = `http://${UPSTREAM_HOST}:${UPSTREAM_PORT}`;
-const PANEL_DIR = '~/TencentDB-Agent-Memory/MemoryPanel';
-const ADMIN_KEY_FILE = '~/TencentDB-Agent-Memory/deploy/global-images/.admin-key';
+const PANEL_DIR = process.env.TDAI_PANEL_DIR || join(homedir(), 'TencentDB-Agent-Memory', 'MemoryPanel');
+const ADMIN_KEY_FILE = String(TDAI_ID?.admin_key_file || join(homedir(), '.gemini', 'config', 'tdai-admin.key'));
 const PRELOAD_PATH = join(homedir(), '.gemini', 'antigravity', 'lib', 'node_modules', 'sidecar_sdk', 'preload.js');
 const PRELOAD_JS = existsSync(PRELOAD_PATH) ? readFileSync(PRELOAD_PATH, 'utf-8') : '';
 
@@ -278,6 +289,93 @@ function proxyRequest(req, res, upstreamPath, transformFn = null) {
   req.pipe(upstreamReq);
 }
 
+async function fetchCoreJson(route, body = null) {
+  const key = readAdminKey();
+  const res = await fetch(`${BRAIN1_CORE_URL}${route}`, {
+    method: body ? 'POST' : 'GET',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(key ? { Authorization: `Bearer ${key}`, 'x-tdai-user-key': key } : {}),
+      'x-tdai-service-id': TDAI_ID?.service_id || 'default',
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+    signal: AbortSignal.timeout(3000),
+  });
+  return res.json();
+}
+
+function renderLiteHubHtml(token) {
+  const preloadSrc = token ? `/preload.js?token=${encodeURIComponent(token)}` : '/preload.js';
+  const tokQs = token ? `?token=${encodeURIComponent(token)}` : '';
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>TencentDB Memory Hub · Brain 1</title>
+<script src="${preloadSrc}"></script>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #0b1120; color: #e2e8f0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; padding: 18px 20px; }
+  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; gap: 12px; }
+  h1 { margin: 0; font-size: 17px; color: #38bdf8; }
+  .badge { font-size: 11px; padding: 3px 9px; border-radius: 999px; background: #064e3b; color: #6ee7b7; border: 1px solid #047857; }
+  .badge.err { background: #450a0a; color: #fca5a5; border-color: #991b1b; }
+  .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .stat { background: #0f172a; border: 1px solid #1e293b; border-radius: 10px; padding: 12px; }
+  .stat .k { font-size: 11px; color: #94a3b8; text-transform: uppercase; }
+  .stat .v { font-size: 18px; font-weight: 700; color: #f8fafc; margin-top: 4px; word-break: break-all; }
+  .bar { display: flex; gap: 8px; margin-bottom: 14px; }
+  input { flex: 1; background: #0f172a; border: 1px solid #334155; color: #f8fafc; border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+  button { background: #0284c7; color: #fff; border: 0; border-radius: 8px; padding: 8px 14px; font-weight: 600; cursor: pointer; font-size: 12px; }
+  .card { background: #0f172a; border: 1px solid #1e293b; border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; }
+  .card h2 { margin: 0 0 8px; font-size: 12px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; }
+  .item { border-top: 1px solid #1e293b; padding: 8px 0; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+  .item:first-child { border-top: 0; padding-top: 0; }
+  .meta { color: #64748b; font-size: 11px; margin-bottom: 3px; }
+  .muted { color: #64748b; font-size: 12px; }
+</style></head><body>
+  <header>
+    <div><h1>TencentDB Memory Hub · Brain 1</h1><div class="meta">Zero-Docker SQLite Engine · ${BRAIN1_CORE_URL}</div></div>
+    <span id="status" class="badge">Connecting…</span>
+  </header>
+  <div class="row">
+    <div class="stat"><div class="k">Mode</div><div class="v" id="st-mode">${BRAIN1_MODE}</div></div>
+    <div class="stat"><div class="k">Profile</div><div class="v" id="st-prof">${TDAI_ID?.team_name || 'antigravity-swe'}</div></div>
+    <div class="stat"><div class="k">L1 Atomic Facts</div><div class="v" id="st-facts">0</div></div>
+    <div class="stat"><div class="k">L0 Records</div><div class="v" id="st-msgs">0</div></div>
+  </div>
+  <div class="bar"><input id="q" placeholder="Search Brain-1 memories (L0 conversations &amp; L1 atomic facts)..." /><button id="go">Search</button><button id="ref" style="background:#334155">Refresh</button></div>
+  <div class="card"><h2>L1 Atomic Facts</h2><div id="facts" class="muted">Loading…</div></div>
+  <div class="card"><h2>L0 Session Records &amp; Checkpoints</h2><div id="msgs" class="muted">Loading…</div></div>
+  <script>
+    const QS = ${JSON.stringify(tokQs)};
+    const esc = (s) => String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    async function load(query) {
+      try {
+        const res = await fetch('/api/lite/overview' + QS + (query ? (QS ? '&' : '?') + 'q=' + encodeURIComponent(query) : ''));
+        const d = await res.json();
+        const st = document.getElementById('status');
+        st.textContent = d.health?.ok ? 'Online · ' + (d.health.mode || 'ok') : 'Offline';
+        st.className = 'badge' + (d.health?.ok ? '' : ' err');
+        const facts = d.facts || []; const msgs = d.messages || [];
+        document.getElementById('st-facts').textContent = String(facts.length);
+        document.getElementById('st-msgs').textContent = String(msgs.length);
+        document.getElementById('facts').innerHTML = facts.length
+          ? facts.map(f => '<div class="item"><div class="meta">' + esc(f.id) + ' · ' + esc(f.created_at) + '</div>' + esc(f.content) + '</div>').join('')
+          : '<div class="muted">No stored facts yet. Call <code>tdai_store_fact</code> or <code>tdai_checkpoint</code> in chat.</div>';
+        document.getElementById('msgs').innerHTML = msgs.length
+          ? msgs.map(m => '<div class="item"><div class="meta">' + esc(m.id) + ' · ' + esc(m.created_at) + '</div>' + esc(m.content) + '</div>').join('')
+          : '<div class="muted">No L0 session pulses recorded yet.</div>';
+      } catch (e) {
+        document.getElementById('status').textContent = 'Error: ' + e.message;
+        document.getElementById('status').className = 'badge err';
+      }
+    }
+    document.getElementById('go').onclick = () => load(document.getElementById('q').value);
+    document.getElementById('ref').onclick = () => load(document.getElementById('q').value);
+    document.getElementById('q').addEventListener('keydown', (e) => { if (e.key === 'Enter') load(e.target.value); });
+    load('');
+  </script>
+</body></html>`;
+}
+
 const server = createServer(async (req, res) => {
   const urlObj = new URL(req.url || '/', `http://127.0.0.1:${SIDECAR_PORT || 80}`);
 
@@ -293,10 +391,43 @@ const server = createServer(async (req, res) => {
     return;
   }
 
-  const alive = await ensureUpstreamPanel();
-  if (!alive) {
-    res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(`TencentDB MemoryPanel not running at ${UPSTREAM_ORIGIN}. Build ${PANEL_DIR} first.`);
+  // Zero-Docker lite-sqlite mode (or when Docker MemoryPanel isn't installed): serve live Brain-1 Hub directly!
+  const useDockerProxy = BRAIN1_MODE === 'docker' && (await ensureUpstreamPanel());
+  if (!useDockerProxy) {
+    if (urlObj.pathname === '/api/lite/overview') {
+      try {
+        const q = urlObj.searchParams.get('q') || '';
+        const base = {
+          team_id: TDAI_ID?.team_id || 'default',
+          agent_id: TDAI_ID?.agent_id || 'default',
+          user_id: TDAI_ID?.user_id || 'default',
+          query: q,
+          limit: 30,
+        };
+        const [health, factsRes, msgsRes] = await Promise.all([
+          fetchCoreJson('/health').catch((e) => ({ ok: false, error: String(e.message || e) })),
+          fetchCoreJson('/v3/atomic/search', base).catch(() => ({ data: { items: [] } })),
+          fetchCoreJson('/v3/conversation/search', base).catch(() => ({ data: { messages: [] } })),
+        ]);
+        const out = JSON.stringify({
+          ok: true,
+          mode: BRAIN1_MODE,
+          core: BRAIN1_CORE_URL,
+          health,
+          facts: factsRes?.data?.items || [],
+          messages: msgsRes?.data?.messages || msgsRes?.data?.items || [],
+        });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(out);
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: String(err?.message || err) }));
+      }
+      return;
+    }
+    const html = renderLiteHubHtml(UI_TOKEN);
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(html);
     return;
   }
 

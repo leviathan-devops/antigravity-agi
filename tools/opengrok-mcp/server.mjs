@@ -1,4 +1,4 @@
-#!~/.local/bin/node
+#!/usr/bin/env node
 /**
  * opengrok-mcp/server.mjs — Stdio JSON-RPC 2.0 MCP Server for OpenGrok (127.0.0.1:18080).
  * Macro cross-project Lucene xref/search sibling to ripwire (micro call graph) and grep (line scanner).

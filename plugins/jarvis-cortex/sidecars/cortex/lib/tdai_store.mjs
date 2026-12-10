@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { redactValue, sqlQuote, sqliteJson } from './redact.mjs';
@@ -6,7 +6,26 @@ import { redactValue, sqlQuote, sqliteJson } from './redact.mjs';
 const TDAI_DB =
   process.env.TDAI_KB_CATALOG_DB ||
   join(homedir(), '.gemini', 'config', 'state', 'tdai-kb-catalog.sqlite');
-const TDAI_URL = process.env.TDAI_MEMORY_URL || 'http://127.0.0.1:8420';
+
+function _resolveTdaiUrl() {
+  if (process.env.TDAI_MEMORY_URL) return process.env.TDAI_MEMORY_URL;
+  try {
+    const idp = join(homedir(), '.gemini', 'config', 'tdai-identity.json');
+    if (existsSync(idp)) {
+      const obj = JSON.parse(readFileSync(idp, 'utf-8'));
+      if (obj?.core) return String(obj.core);
+    }
+  } catch {}
+  try {
+    const cfgp = join(homedir(), '.antigravity-agi', 'config.json');
+    if (existsSync(cfgp)) {
+      const cfg = JSON.parse(readFileSync(cfgp, 'utf-8'));
+      if (cfg?.brain1?.port) return `http://127.0.0.1:${cfg.brain1.port}`;
+    }
+  } catch {}
+  return 'http://127.0.0.1:8420';
+}
+const TDAI_URL = _resolveTdaiUrl();
 
 function toFtsQuery(raw) {
   const tokens = String(raw || '')

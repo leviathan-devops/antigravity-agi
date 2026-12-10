@@ -1,4 +1,4 @@
-#!~/.local/bin/node
+#!/usr/bin/env node
 /**
  * agy-container-test/core.mjs — Antigravity CLI Container Crash-Testing Rig
  * Forked from OMP's container-testing.ts (pbk/src/tools/container-testing.ts)
@@ -20,20 +20,38 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+const HOME = homedir();
+function _resolveBin(name, fallback) {
+  const r = spawnSync("which", [name], { encoding: "utf8" });
+  const found = (r.stdout || "").trim().split("\n")[0];
+  return found && existsSync(found) ? found : fallback;
+}
+function _resolveDataRoot() {
+  if (process.env.AGY_DATA_ROOT) return process.env.AGY_DATA_ROOT;
+  try {
+    const cfgp = join(HOME, ".antigravity-agi", "config.json");
+    if (existsSync(cfgp)) {
+      const cfg = JSON.parse(readFileSync(cfgp, "utf8"));
+      if (cfg?.data_root) return String(cfg.data_root);
+    }
+  } catch {}
+  return join(HOME, ".antigravity-agi", "data");
+}
 const RENDER_PANE_PY = resolve(HERE, "ct-render-pane.py");
 const VALIDATE_STANDALONE_PY = resolve(HERE, "validate_standalone_plugin.py");
 const SCHEMA_MOCK_MCP_PY = resolve(HERE, "schema_mock_mcp.py");
 const FAULT_PROXY_PY = resolve(HERE, "systemone_fault_proxy.py");
-const HOST_PLUGINS_DIR = "~/.gemini/config/plugins";
-const HOST_MCP_SCHEMAS_DIR = "~/.gemini/antigravity/mcp";
-const STATE_ROOT = "~/.antigravity-agi/data/state/agy-ct";
-const HOST_AGY_BIN = "~/.local/bin/agy";
-const HOST_NODE_BIN = "~/.local/bin/node";
-const HOST_BUN_BIN = "~/.bun/bin/bun";
+const HOST_PLUGINS_DIR = join(HOME, ".gemini", "config", "plugins");
+const HOST_MCP_SCHEMAS_DIR = join(HOME, ".gemini", "antigravity", "mcp");
+const STATE_ROOT = process.env.AGY_CT_STATE_ROOT || join(_resolveDataRoot(), "state", "agy-ct");
+const HOST_AGY_BIN = _resolveBin("agy", join(HOME, ".local", "bin", "agy"));
+const HOST_NODE_BIN = process.execPath || _resolveBin("node", "/usr/bin/node");
+const HOST_BUN_BIN = _resolveBin("bun", join(HOME, ".bun", "bin", "bun"));
 const DEFAULT_MODEL = "gemini-4-hydrogen-medium";
 const DEFAULT_EFFORT = "medium";
 const DEFAULT_TMUX_SESSION = "agy-test";

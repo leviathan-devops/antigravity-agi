@@ -4,6 +4,14 @@ import { basename, join } from 'node:path';
 import { redactValue, sqlQuote, sqliteJson } from './redact.mjs';
 
 const HOME = homedir();
+function _loadAgiCfg() {
+  try {
+    const p = join(HOME, '.antigravity-agi', 'config.json');
+    if (existsSync(p)) return JSON.parse(readFileSync(p, 'utf-8'));
+  } catch {}
+  return {};
+}
+const _DATA_ROOT = process.env.AGY_DATA_ROOT || _loadAgiCfg().data_root || join(HOME, '.antigravity-agi', 'data');
 const BRAIN_DIR = process.env.AGY_BRAIN_DIR || join(HOME, '.gemini', 'antigravity', 'brain');
 const SKILLS_DIR = process.env.AGY_SKILLS_DIR || join(HOME, '.gemini', 'config', 'skills');
 const AGENTS_MD = process.env.AGY_AGENTS_MD || join(HOME, '.gemini', 'config', 'AGENTS.md');
@@ -11,7 +19,7 @@ const TDAI_DB =
   process.env.TDAI_KB_CATALOG_DB ||
   join(HOME, '.gemini', 'config', 'state', 'tdai-kb-catalog.sqlite');
 const THREADS_DB =
-  process.env.AGY_THREADS_DB || '~/.antigravity-agi/data/threads/store.sqlite';
+  process.env.AGY_THREADS_DB || join(_DATA_ROOT, 'threads', 'store.sqlite');
 const AETHER_RO_THREADS_DB =
   process.env.AETHER_THREADS_RO_DB || join(HOME, '.omp', 'threads', 'store.sqlite');
 const VERIFY_DB =

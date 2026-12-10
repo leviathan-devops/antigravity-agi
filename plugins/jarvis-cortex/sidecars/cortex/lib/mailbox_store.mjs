@@ -1,12 +1,22 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, extname, join, relative } from 'node:path';
 import { discoverGraphs } from './arsumbris_store.mjs';
 import { redactValue } from './redact.mjs';
 
+function _loadAgiCfg() {
+  try {
+    const p = join(homedir(), '.antigravity-agi', 'config.json');
+    if (existsSync(p)) return JSON.parse(readFileSync(p, 'utf-8'));
+  } catch {}
+  return {};
+}
+const _AGI = _loadAgiCfg();
+const _DATA_ROOT = process.env.AGY_DATA_ROOT || _AGI.data_root || join(homedir(), '.antigravity-agi', 'data');
 const MAILBOX_ROOT =
-  process.env.AU_MAILBOX_ROOT || '~/.antigravity-agi/data/au-mailbox';
+  process.env.AU_MAILBOX_ROOT || join(_DATA_ROOT, 'au-mailbox');
 const WORKSPACE_ROOT =
-  process.env.Workspace_ROOT || '~/Workspace';
+  process.env.AGY_WORKSPACE || _AGI.workspace_dir || join(homedir(), 'Workspace');
 const DAILY_CAP = 5;
 
 const SKIP_DIRS = new Set([

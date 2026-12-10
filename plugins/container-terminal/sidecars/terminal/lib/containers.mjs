@@ -1,8 +1,21 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-export const STATE_ROOT = '~/.antigravity-agi/data/state/agy-ct';
+function _resolveCtStateRoot() {
+  if (process.env.AGY_CT_STATE_ROOT) return process.env.AGY_CT_STATE_ROOT;
+  try {
+    const cfgp = join(homedir(), '.antigravity-agi', 'config.json');
+    if (existsSync(cfgp)) {
+      const cfg = JSON.parse(readFileSync(cfgp, 'utf8'));
+      if (cfg?.data_root) return join(cfg.data_root, 'state', 'agy-ct');
+    }
+  } catch {}
+  return join(homedir(), '.antigravity-agi', 'data', 'state', 'agy-ct');
+}
+
+export const STATE_ROOT = _resolveCtStateRoot();
 const SESSION_REGISTRY_PATH = join(STATE_ROOT, 'session_registry.json');
 
 function safeName(raw) {

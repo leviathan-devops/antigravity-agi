@@ -1,4 +1,4 @@
-#!~/.local/bin/node
+#!/usr/bin/env node
 /**
  * agy-container-test/mcp-server.mjs — Stdio JSON-RPC 2.0 MCP Server for Antigravity Container Testing.
  */
