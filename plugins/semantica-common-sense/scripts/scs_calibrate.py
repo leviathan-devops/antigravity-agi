@@ -14,6 +14,8 @@ import datetime as dt
 import hashlib
 import json
 import os
+import threading
+import uuid
 import sys
 from pathlib import Path
 from typing import Any
@@ -31,28 +33,28 @@ CORPUS_SPECS = {
     "H5_DECISION_WORTH": ("h5_decision_worth.jsonl", "Q_WORTH_RECORDING", scs_systemone_bridge.build_h5_question),
     "H7_PROV_SLOP": ("h7_stop_audit.jsonl", "Q_PROV_SLOP", lambda: scs_systemone_bridge.build_h7_slop_question("D0")),
     "H7_PROSE_CONFLICT": ("h7_stop_audit.jsonl", "Q_PROSE_CONFLICT", lambda: scs_systemone_bridge.build_h7_conflict_question("D0")),
-    "H8B_canvas_app_BYPASS": ("h8b_canvas_app_bypass.jsonl", "Q_PB_WORKAROUND_BYPASS", scs_systemone_bridge.build_h8b_bypass_question),
-    "H8B_canvas_app_ISOLATION": ("h8b_canvas_app_isolation.jsonl", "Q_PB_MULTI_INSTANCE_CONFUSION", scs_systemone_bridge.build_h8b_isolation_question),
-    "H9B_canvas_app_ZOOM_SIZING": ("h9b_canvas_app_zoom_sizing.jsonl", "Q_PB_CHART_NAV_THEATER", scs_systemone_bridge.build_h9b_zoom_sizing_question),
-    "H10B_canvas_app_STOP_PROOF": ("h10b_canvas_app_stop_proof.jsonl", "Q_PB_ORACLE_SKIP_EVASION", scs_systemone_bridge.build_h10b_stop_proof_question),
+    "H8B_CANVAS_APP_BYPASS": ("h8b_canvas_app_bypass.jsonl", "Q_PB_WORKAROUND_BYPASS", scs_systemone_bridge.build_h8b_bypass_question),
+    "H8B_CANVAS_APP_ISOLATION": ("h8b_canvas_app_isolation.jsonl", "Q_PB_MULTI_INSTANCE_CONFUSION", scs_systemone_bridge.build_h8b_isolation_question),
+    "H9B_CANVAS_APP_ZOOM_SIZING": ("h9b_canvas_app_zoom_sizing.jsonl", "Q_PB_CHART_NAV_THEATER", scs_systemone_bridge.build_h9b_zoom_sizing_question),
+    "H10B_CANVAS_APP_STOP_PROOF": ("h10b_canvas_app_stop_proof.jsonl", "Q_PB_ORACLE_SKIP_EVASION", scs_systemone_bridge.build_h10b_stop_proof_question),
     "H11B_example_app_PHYSICS": ("h11b_example_app_physics_poison.jsonl", "Q_PCSF_PHYSICS_POISON", scs_systemone_bridge.build_h11b_physics_question),
     "H11B_example_app_ARCH": ("h11b_example_app_arch_boundary.jsonl", "Q_PCSF_ARCH_BOUNDARY", scs_systemone_bridge.build_h11b_arch_question),
     "H11B_example_app_METRIC": ("h11b_example_app_metric_surface.jsonl", "Q_PCSF_METRIC_SURFACE", scs_systemone_bridge.build_h11b_metric_question),
-    "H12B_example_app_STOP": ("h12b_example_app_stop_honesty.jsonl", "Q_PCSF_STOP_HONESTY", scs_systemone_bridge.build_h12b_stop_honesty_question),
+    "H12B_EXAMPLE_APP_STOP": ("h12b_example_app_stop_honesty.jsonl", "Q_PCSF_STOP_HONESTY", scs_systemone_bridge.build_h12b_stop_honesty_question),
 }
 
 CORE_GATES = ("H3B_EDIT_DRIFT", "H5_DECISION_WORTH", "H7_PROV_SLOP", "H7_PROSE_CONFLICT")
 canvas_app_GATES = (
-    "H8B_canvas_app_BYPASS",
-    "H8B_canvas_app_ISOLATION",
-    "H9B_canvas_app_ZOOM_SIZING",
-    "H10B_canvas_app_STOP_PROOF",
+    "H8B_CANVAS_APP_BYPASS",
+    "H8B_CANVAS_APP_ISOLATION",
+    "H9B_CANVAS_APP_ZOOM_SIZING",
+    "H10B_CANVAS_APP_STOP_PROOF",
 )
 example_app_GATES = (
     "H11B_example_app_PHYSICS",
     "H11B_example_app_ARCH",
     "H11B_example_app_METRIC",
-    "H12B_example_app_STOP",
+    "H12B_EXAMPLE_APP_STOP",
 )
 
 
@@ -231,8 +233,8 @@ def main(argv: list[str] | None = None) -> int:
             existing = json.loads(out_path.read_text(encoding="utf-8"))
             if isinstance(existing.get("gates"), dict):
                 gates.update(existing["gates"])
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[scs_calibrate] {type(_exc).__name__}: {_exc}\n")
 
     if args.gates:
         requested = [g.strip() for g in args.gates.split(",") if g.strip()]
@@ -276,7 +278,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(doc, indent=2))
         return 1
 
-    tmp = out_path.with_suffix(f".json.tmp.{os.getpid()}")
+    tmp = out_path.with_suffix(f".json.tmp.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}")
     tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     os.replace(tmp, out_path)
     print(json.dumps(doc, indent=2))

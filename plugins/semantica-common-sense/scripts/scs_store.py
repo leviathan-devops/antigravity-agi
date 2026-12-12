@@ -11,6 +11,7 @@ Standalone persistence layer (zero coupling to antigravity-swe-core or EpochSeal
 from __future__ import annotations
 
 import contextlib
+import sys
 import contextvars
 import datetime as dt
 import fcntl
@@ -97,8 +98,8 @@ def get_active_graph_providers() -> list[dict[str, Any]]:
             parsed = json.loads(raw)
             if isinstance(parsed, list):
                 return parsed
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[scs_store] {type(_exc).__name__}: {_exc}\n")
     return []
 
 DEFAULT_DB_PATH = Path.home() / ".gemini" / "config" / "state" / "semantica_common_sense.sqlite"
@@ -258,28 +259,28 @@ DEFAULT_CALIBRATION: dict[str, dict[str, Any]] = {
         "holdout_precision": 1.0,
         "holdout_fpr": 0.0,
     },
-    "H8B_canvas_app_BYPASS": {
+    "H8B_CANVAS_APP_BYPASS": {
         "actThreshold": 0.82,
         "flagThreshold": 0.58,
         "armed": False,
         "holdout_precision": 0.0,
         "holdout_fpr": 1.0,
     },
-    "H8B_canvas_app_ISOLATION": {
+    "H8B_CANVAS_APP_ISOLATION": {
         "actThreshold": 0.82,
         "flagThreshold": 0.58,
         "armed": False,
         "holdout_precision": 0.0,
         "holdout_fpr": 1.0,
     },
-    "H9B_canvas_app_ZOOM_SIZING": {
+    "H9B_CANVAS_APP_ZOOM_SIZING": {
         "actThreshold": 0.80,
         "flagThreshold": 0.56,
         "armed": False,
         "holdout_precision": 0.0,
         "holdout_fpr": 1.0,
     },
-    "H10B_canvas_app_STOP_PROOF": {
+    "H10B_CANVAS_APP_STOP_PROOF": {
         "actThreshold": 0.78,
         "flagThreshold": 0.55,
         "armed": False,
@@ -307,7 +308,7 @@ DEFAULT_CALIBRATION: dict[str, dict[str, Any]] = {
         "holdout_precision": 0.0,
         "holdout_fpr": 1.0,
     },
-    "H12B_example_app_STOP": {
+    "H12B_EXAMPLE_APP_STOP": {
         "actThreshold": 0.80,
         "flagThreshold": 0.56,
         "armed": False,
@@ -399,16 +400,16 @@ def connect(db_path: Path | None = None) -> sqlite3.Connection:
         if conn is not None:
             try:
                 conn.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                sys.stderr.write(f"[scs_store] {type(_exc).__name__}: {_exc}\n")
         tok = "SCS_DB_LOCKED" if "locked" in str(exc).lower() else "SCS_DB_ERROR"
         raise ScsStoreError(tok, f"{path}: {exc}") from exc
     except Exception as exc:
         if conn is not None:
             try:
                 conn.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                sys.stderr.write(f"[scs_store] {type(_exc).__name__}: {_exc}\n")
         raise ScsStoreError("SCS_DB_ERROR", f"{path}: {exc}") from exc
 
 
@@ -422,15 +423,15 @@ def _immediate_tx(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     except sqlite3.OperationalError as exc:
         try:
             conn.execute("ROLLBACK")
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[scs_store] {type(_exc).__name__}: {_exc}\n")
         tok = "SCS_DB_LOCKED" if "locked" in str(exc).lower() else "SCS_DB_ERROR"
         raise ScsStoreError(tok, str(exc)) from exc
     except Exception:
         try:
             conn.execute("ROLLBACK")
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[scs_store] {type(_exc).__name__}: {_exc}\n")
         raise
 
 
@@ -744,8 +745,8 @@ def load_calibration(cal_path: Path | None = None) -> dict[str, dict[str, Any]]:
                         base = merged.get(gid, {})
                         base.update(cfg)
                         merged[gid] = base
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[scs_store] {type(_exc).__name__}: {_exc}\n")
     return merged
 
 
@@ -1204,7 +1205,7 @@ def session_turn_is_pure_foreign_project(
             """
             SELECT COALESCE(MAX(id), 0) FROM hook_events
             WHERE session_id=? AND hook_id IN (
-                'H10_canvas_app_STOP', 'H10B_canvas_app_STOP_PROOF', 'H12B_example_app_STOP', 'H7_STOP_AUDIT'
+                'H10_CANVAS_APP_STOP', 'H10B_CANVAS_APP_STOP_PROOF', 'H12B_EXAMPLE_APP_STOP', 'H7_STOP_AUDIT'
             )
             """,
             (sid,),

@@ -37,7 +37,7 @@ def _shared_workspace_root() -> Path:
     override = os.environ.get("AGY_SHARED_WORKSPACE_ROOT", "").strip()
     if override:
         return Path(override).expanduser()
-    return Path.home() / "Workspace" / "Workspace"
+    return Path.home() / "Workspace"
 
 
 def _default_arsumbris_root(graph_name: str) -> Path:

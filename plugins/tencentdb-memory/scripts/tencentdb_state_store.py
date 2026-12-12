@@ -3,16 +3,17 @@
 
 Strictly standalone (zero imports from antigravity-swe-core or epochseal-continuity):
   - SQLite WAL: `~/.gemini/config/state/tencentdb_runtime.sqlite`
-      Owns the 4 genuine Brain-1 TencentDB runtime tables:
+      Owns the Brain-1 TencentDB runtime tables:
         1. session_domain_anchor
         2. domain_repo_sessions
         3. tdai_clean_prompt_cache
         4. tdai_output_retry_wal
+        5. tdai_scenario_mirror_state
   - Idempotent one-time read-only migration: on first open, if legacy `verify_gate.sqlite`
     exists and `session_domain_anchor` is empty, copies active domain anchor & repo-session
     rows via `?mode=ro` so active sessions keep sticky domain routing with zero state loss.
   - Hook state JSON: `~/.gemini/config/state/tencentdb-hook-state.json` (fcntl.flock atomic).
-  - Error log: `~/.gemini/config/state/tencentdb_hook_errors.log`.
+  - Error log: `~/.gemini/config/state/tencentdb_hook_errors.log` (auto-rotated at 256 KB).
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ import fcntl
 import json
 import os
 import sqlite3
+import sys
 import tempfile
 import time
 from datetime import datetime, timezone
@@ -28,12 +30,23 @@ from pathlib import Path
 from typing import Any, Callable
 
 HOOK_STDOUT_HARD_CAP_BYTES = 14_336
+ERROR_LOG_MAX_BYTES = 262_144
+TAIL_READ_MAX_BYTES = 262_144
 COMPACTION_STEP_TYPES = frozenset({
     "CHECKPOINT",
     "CORTEX_STEP_TYPE_CHECKPOINT",
     "CONVERSATION_COMPACTED",
     "COMPACTION",
 })
+_SUBAGENT_PROMPT_MARKERS = (
+    "<system-reminder>\nyou are now operating in",
+    "you are now operating in checkpoint-writer",
+    "you are an independent, zero-context",
+    "you are a zero-context",
+    "extraction required: the following files exceed their token",
+    "phase c1",
+    "phase c2",
+)
 _MIGRATED_DBS: set[str] = set()
 
 
@@ -60,18 +73,28 @@ def resolve_hook_state_path() -> Path:
     return resolve_state_dir() / "tencentdb-hook-state.json"
 
 
+def _resolve_watermark_path() -> Path:
+    return resolve_state_dir() / "tdai-transcript-watermarks.json"
+
+
 def log_hook_error(hook: str, location: str, exc: BaseException | str) -> None:
     try:
         st_dir = resolve_state_dir()
         st_dir.mkdir(parents=True, exist_ok=True)
         log_path = st_dir / "tencentdb_hook_errors.log"
+        if log_path.is_file():
+            try:
+                if log_path.stat().st_size >= ERROR_LOG_MAX_BYTES:
+                    os.replace(log_path, log_path.with_suffix(".log.1"))
+            except OSError as _rot_exc:
+                sys.stderr.write(f"[tencentdb_state_store] log rotate: {_rot_exc}\n")
         ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         detail = f"{type(exc).__name__}: {exc}" if isinstance(exc, BaseException) else str(exc)
         line = f"{ts} [{hook}] {location} :: {detail.replace(chr(10), ' ')[:500]}\n"
         with log_path.open("a", encoding="utf-8") as fh:
             fh.write(line)
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[tencentdb_state_store] log_hook_error: {type(_exc).__name__}: {_exc}\n")
 
 
 def _ensure_tables(con: sqlite3.Connection) -> None:
@@ -109,6 +132,13 @@ def _ensure_tables(con: sqlite3.Connection) -> None:
             error TEXT NOT NULL,
             created_at REAL NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS tdai_scenario_mirror_state (
+            conv_id TEXT NOT NULL,
+            scene_path TEXT NOT NULL,
+            content_sha16 TEXT NOT NULL,
+            updated_at REAL NOT NULL,
+            PRIMARY KEY (conv_id, scene_path)
+        );
         """
     )
     con.commit()
@@ -123,7 +153,8 @@ def migrate_legacy_tdai_tables_from_verify_gate(
         cur_cnt = int(con.execute("SELECT COUNT(*) FROM session_domain_anchor").fetchone()[0])
         if cur_cnt > 0:
             return 0
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[tencentdb_state_store] migrate_legacy_tdai_tables_from_verify_gate: {type(_exc).__name__}: {_exc}\n")
         return 0
 
     src = legacy_db_path
@@ -175,21 +206,21 @@ def migrate_legacy_tdai_tables_from_verify_gate(
                     r,
                 )
         con.commit()
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[tencentdb_state_store] migrate_legacy_tdai_tables_from_verify_gate: {type(_exc).__name__}: {_exc}\n")
     finally:
         if ro is not None:
             try:
                 ro.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                sys.stderr.write(f"[tencentdb_state_store] migrate_legacy_tdai_tables_from_verify_gate: {type(_exc).__name__}: {_exc}\n")
     return copied
 
 
-def open_db(db_path: Path | None = None) -> sqlite3.Connection:
+def open_db(db_path: Path | None = None, *, autocommit: bool = False) -> sqlite3.Connection:
     target = resolve_runtime_db_path(db_path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(str(target), timeout=8.0)
+    con = sqlite3.connect(str(target), timeout=8.0, isolation_level=None if autocommit else "")
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA busy_timeout=8000")
     _ensure_tables(con)
@@ -198,6 +229,42 @@ def open_db(db_path: Path | None = None) -> sqlite3.Connection:
         _MIGRATED_DBS.add(key)
         migrate_legacy_tdai_tables_from_verify_gate(con)
     return con
+
+
+def run_write_tx(fn: Callable[[sqlite3.Connection], Any], db_path: Path | None = None) -> Any:
+    """Execute a SQLite write callback inside BEGIN IMMEDIATE on an autocommit connection with busy retry."""
+    import random
+
+    last_exc: Exception | None = None
+    for attempt in range(6):
+        con = open_db(db_path, autocommit=True)
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            res = fn(con)
+            con.execute("COMMIT")
+            return res
+        except sqlite3.OperationalError as exc:
+            try:
+                con.execute("ROLLBACK")
+            except Exception as _exc:
+                sys.stderr.write(f"[tencentdb_state_store] run_write_tx: {type(_exc).__name__}: {_exc}\n")
+            low = str(exc).lower()
+            if ("locked" in low or "busy" in low) and attempt < 5:
+                last_exc = exc
+                time.sleep(0.015 * (2 ** attempt) + random.uniform(0.0, 0.025))
+                continue
+            raise
+        except Exception:
+            try:
+                con.execute("ROLLBACK")
+            except Exception as _exc:
+                sys.stderr.write(f"[tencentdb_state_store] run_write_tx: {type(_exc).__name__}: {_exc}\n")
+            raise
+        finally:
+            con.close()
+    if last_exc:
+        raise last_exc
+    raise RuntimeError("tencentdb run_write_tx exhausted retries")
 
 
 @contextlib.contextmanager
@@ -225,8 +292,8 @@ def _load_state() -> dict[str, Any]:
         if isinstance(data, dict):
             data.setdefault("conversations", {})
             return data
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[tencentdb_state_store] _load_state: {type(_exc).__name__}: {_exc}\n")
     return {"conversations": {}}
 
 
@@ -242,11 +309,12 @@ def _save_state_atomic(data: dict[str, Any]) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(data, fh, indent=2, ensure_ascii=False)
         os.replace(tmp_name, st_file)
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[tencentdb_state_store] _save_state_atomic: {type(_exc).__name__}: {_exc}\n")
         try:
             os.unlink(tmp_name)
-        except OSError:
-            pass
+        except OSError as _unlink_exc:
+            sys.stderr.write(f"[tencentdb_state_store] _save_state_atomic unlink: {_unlink_exc}\n")
 
 
 def update_conv_state(conv_id: str, mutator: Callable[[dict[str, Any], bool], Any]) -> Any:
@@ -263,6 +331,7 @@ def update_conv_state(conv_id: str, mutator: Callable[[dict[str, Any], bool], An
             "last_fact_ts": None,
             "last_thread_sync_ts": None,
             "last_scenario_mirror_ts": 0.0,
+            "last_scenario_hash": "",
             "updated_at": time.time(),
         }
         res = mutator(entry, existed)
@@ -285,6 +354,20 @@ def resolve_transcript_path(payload: dict[str, Any]) -> str:
     return tp
 
 
+def _first_obj_is_subagent(obj: dict[str, Any]) -> bool:
+    if obj.get("isSubagent") is True or obj.get("parentConversationId") or obj.get("parent_conversation_id"):
+        return True
+    src = str(obj.get("source") or "")
+    typ = str(obj.get("type") or "")
+    if src != "USER_EXPLICIT" and typ != "USER_INPUT":
+        return True
+    # Detect ACP / native subagent children even when line 1 has type == USER_INPUT
+    content_head = str(obj.get("content") or obj.get("text") or "").lstrip()[:400].lower()
+    if any(marker in content_head for marker in _SUBAGENT_PROMPT_MARKERS):
+        return True
+    return False
+
+
 def is_subagent_transcript(transcript_path: str | Path | None) -> bool:
     if not transcript_path:
         return False
@@ -297,12 +380,73 @@ def is_subagent_transcript(transcript_path: str | Path | None) -> bool:
         if not first or first[0] != "{":
             return False
         obj = json.loads(first)
-        return str(obj.get("source") or "") != "USER_EXPLICIT" and str(obj.get("type") or "") != "USER_INPUT"
-    except Exception:
+        return _first_obj_is_subagent(obj) if isinstance(obj, dict) else False
+    except Exception as _exc:
+        sys.stderr.write(f"[tencentdb_state_store] is_subagent_transcript: {type(_exc).__name__}: {_exc}\n")
         return False
 
 
+def read_tail_lines(
+    path: str | Path,
+    *,
+    max_bytes: int = TAIL_READ_MAX_BYTES,
+    max_lines: int = 120,
+) -> list[str]:
+    """O(1)-memory reverse-seek tail reader for huge (55MB+) transcript JSONL files."""
+    p = Path(path)
+    if not p.is_file():
+        return []
+    try:
+        size = p.stat().st_size
+        start = max(0, size - max_bytes)
+        with p.open("rb") as fh:
+            if start > 0:
+                fh.seek(start)
+            raw = fh.read()
+        text = raw.decode("utf-8", errors="replace")
+        lines = text.splitlines()
+        if start > 0 and lines:
+            # First fragment after arbitrary byte seek may be a partial JSONL line
+            lines = lines[1:]
+        return lines[-max_lines:]
+    except Exception as _exc:
+        sys.stderr.write(f"[tencentdb_state_store] read_tail_lines: {type(_exc).__name__}: {_exc}\n")
+        return []
+
+
+def _load_watermarks() -> dict[str, Any]:
+    wp = _resolve_watermark_path()
+    if not wp.is_file():
+        return {}
+    try:
+        data = json.loads(wp.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception as _exc:
+        sys.stderr.write(f"[tencentdb_state_store] _load_watermarks: {type(_exc).__name__}: {_exc}\n")
+        return {}
+
+
+def _save_watermarks(data: dict[str, Any]) -> None:
+    wp = _resolve_watermark_path()
+    wp.parent.mkdir(parents=True, exist_ok=True)
+    if len(data) > 32:
+        ordered = sorted(data.items(), key=lambda kv: float((kv[1] or {}).get("updated_at", 0.0)), reverse=True)
+        data = dict(ordered[:24])
+    fd, tmp_name = tempfile.mkstemp(prefix=".tdai-wm-", suffix=".tmp", dir=str(wp.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, separators=(",", ":"))
+        os.replace(tmp_name, wp)
+    except Exception as _exc:
+        sys.stderr.write(f"[tencentdb_state_store] _save_watermarks: {type(_exc).__name__}: {_exc}\n")
+        try:
+            os.unlink(tmp_name)
+        except OSError as _unlink_exc:
+            sys.stderr.write(f"[tencentdb_state_store] _save_watermarks unlink: {_unlink_exc}\n")
+
+
 def analyze_transcript_light(transcript_path: str | Path | None) -> dict[str, Any]:
+    """Incremental byte-offset transcript analyzer (<2ms on 55MB+ transcripts)."""
     empty = {
         "is_subagent": False,
         "total_steps": 0,
@@ -317,41 +461,90 @@ def analyze_transcript_light(transcript_path: str | Path | None) -> dict[str, An
     p = Path(transcript_path)
     if not p.is_file():
         return empty
-    total_steps = 0
-    compactions = 0
-    user_turns = 0
-    tool_calls = 0
-    chars_since = 0
-    is_sub = False
     try:
-        with p.open("r", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                s = line.strip()
-                if not s or s[0] != "{":
-                    continue
-                total_steps += 1
-                try:
-                    obj = json.loads(s)
-                except Exception:
-                    continue
-                if total_steps == 1:
-                    is_sub = str(obj.get("source") or "") != "USER_EXPLICIT" and str(obj.get("type") or "") != "USER_INPUT"
-                t = str(obj.get("type") or "").upper()
-                c = str(obj.get("content") or "")
-                if t in COMPACTION_STEP_TYPES or "<CONTEXT_SUMMARY>" in c[:160]:
-                    compactions += 1
-                    user_turns = 0
-                    tool_calls = 0
-                    chars_since = 0
-                else:
-                    chars_since += len(s)
-                    if t == "USER_INPUT":
-                        user_turns += 1
-                    tcs = obj.get("tool_calls")
-                    if isinstance(tcs, list):
-                        tool_calls += len(tcs)
-    except Exception:
+        st = p.stat()
+    except OSError as _exc:
+        sys.stderr.write(f"[tencentdb_state_store] analyze_transcript_light stat: {_exc}\n")
         return empty
+
+    key = str(p.resolve())
+    wms = _load_watermarks()
+    prev = wms.get(key) if isinstance(wms.get(key), dict) else None
+    if (
+        prev
+        and int(prev.get("ino", -1)) == st.st_ino
+        and int(prev.get("offset", 0)) <= st.st_size
+    ):
+        offset = int(prev["offset"])
+        total_steps = int(prev.get("total_steps", 0))
+        compactions = int(prev.get("compactions", 0))
+        user_turns = int(prev.get("user_turns", 0))
+        tool_calls = int(prev.get("tool_calls", 0))
+        chars_since = int(prev.get("chars_since", 0))
+        is_sub = bool(prev.get("is_sub", False))
+    else:
+        offset = 0
+        total_steps = 0
+        compactions = 0
+        user_turns = 0
+        tool_calls = 0
+        chars_since = 0
+        is_sub = False
+
+    if offset < st.st_size:
+        try:
+            with p.open("rb") as fh:
+                if offset > 0:
+                    fh.seek(offset)
+                while True:
+                    raw_line = fh.readline()
+                    if not raw_line:
+                        break
+                    if not raw_line.endswith(b"\n"):
+                        # Partial unflushed line at EOF — stop before advancing offset past it
+                        break
+                    offset = fh.tell()
+                    s = raw_line.decode("utf-8", errors="replace").strip()
+                    if not s or s[0] != "{":
+                        continue
+                    total_steps += 1
+                    try:
+                        obj = json.loads(s)
+                    except Exception as _exc:
+                        sys.stderr.write(f"[tencentdb_state_store] analyze_transcript_light: {type(_exc).__name__}: {_exc}\n")
+                        continue
+                    if total_steps == 1 and isinstance(obj, dict):
+                        is_sub = _first_obj_is_subagent(obj)
+                    t = str(obj.get("type") or "").upper()
+                    c = str(obj.get("content") or "")
+                    if t in COMPACTION_STEP_TYPES or "<CONTEXT_SUMMARY>" in c[:160]:
+                        compactions += 1
+                        user_turns = 0
+                        tool_calls = 0
+                        chars_since = 0
+                    else:
+                        chars_since += len(s)
+                        if t == "USER_INPUT":
+                            user_turns += 1
+                        tcs = obj.get("tool_calls")
+                        if isinstance(tcs, list):
+                            tool_calls += len(tcs)
+            wms[key] = {
+                "ino": st.st_ino,
+                "offset": offset,
+                "total_steps": total_steps,
+                "compactions": compactions,
+                "user_turns": user_turns,
+                "tool_calls": tool_calls,
+                "chars_since": chars_since,
+                "is_sub": is_sub,
+                "updated_at": time.time(),
+            }
+            _save_watermarks(wms)
+        except Exception as _exc:
+            sys.stderr.write(f"[tencentdb_state_store] analyze_transcript_light scan: {type(_exc).__name__}: {_exc}\n")
+            return empty
+
     est_tokens = 38_000 + (chars_since // 4)
     ceiling = 512_000
     return {
@@ -366,26 +559,26 @@ def analyze_transcript_light(transcript_path: str | Path | None) -> dict[str, An
 
 
 def extract_step_output(transcript_path: str, step_idx: int | None) -> str:
+    """Extract tool output for `step_idx` using O(1) tail seek and `step_index` (or legacy `step`)."""
     if not transcript_path:
         return ""
-    p = Path(transcript_path)
-    if not p.is_file():
-        return ""
-    try:
-        with p.open("r", encoding="utf-8", errors="replace") as fh:
-            lines = fh.readlines()
-    except Exception:
-        return ""
-    for raw in reversed(lines[-40:]):
+    lines = read_tail_lines(transcript_path, max_bytes=TAIL_READ_MAX_BYTES, max_lines=60)
+    for raw in reversed(lines):
         s = raw.strip()
         if not s or s[0] != "{":
             continue
         try:
             obj = json.loads(s)
-        except Exception:
+        except Exception as _exc:
+            sys.stderr.write(f"[tencentdb_state_store] extract_step_output: {type(_exc).__name__}: {_exc}\n")
             continue
-        if step_idx is not None and obj.get("step") is not None and int(obj.get("step")) != int(step_idx):
-            continue
+        row_step = obj.get("step_index") if obj.get("step_index") is not None else obj.get("step")
+        if step_idx is not None and row_step is not None:
+            try:
+                if int(row_step) != int(step_idx):
+                    continue
+            except (TypeError, ValueError):
+                continue
         for key in ("tool_output", "output", "result", "content"):
             val = obj.get(key)
             if isinstance(val, str) and len(val) >= 80:
@@ -400,21 +593,15 @@ def extract_step_output(transcript_path: str, step_idx: int | None) -> str:
 def extract_assistant_tail(transcript_path: str, max_chars: int = 4000) -> str:
     if not transcript_path:
         return ""
-    p = Path(transcript_path)
-    if not p.is_file():
-        return ""
-    try:
-        with p.open("r", encoding="utf-8", errors="replace") as fh:
-            lines = fh.readlines()
-    except Exception:
-        return ""
-    for raw in reversed(lines[-30:]):
+    lines = read_tail_lines(transcript_path, max_bytes=TAIL_READ_MAX_BYTES, max_lines=40)
+    for raw in reversed(lines):
         s = raw.strip()
         if not s or s[0] != "{":
             continue
         try:
             obj = json.loads(s)
-        except Exception:
+        except Exception as _exc:
+            sys.stderr.write(f"[tencentdb_state_store] extract_assistant_tail: {type(_exc).__name__}: {_exc}\n")
             continue
         if str(obj.get("type") or "").upper() == "PLANNER_RESPONSE":
             for key in ("response", "content", "text"):

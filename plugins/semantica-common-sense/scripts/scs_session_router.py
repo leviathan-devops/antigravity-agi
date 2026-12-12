@@ -28,6 +28,8 @@ import hashlib
 import hmac
 import json
 import os
+import threading
+import uuid
 import re
 import secrets
 import subprocess
@@ -100,8 +102,8 @@ def _hmac_key(reg_path: Path) -> bytes:
     try:
         if (kpath.stat().st_mode & 0o777) != 0o600:
             os.chmod(kpath, 0o600)
-    except OSError:
-        pass
+    except OSError as _exc:
+        sys.stderr.write(f"[scs_session_router] {type(_exc).__name__}: {_exc}\n")
     return kpath.read_text(encoding="utf-8").strip().encode("utf-8")
 
 
@@ -149,7 +151,8 @@ def detect_git_root(cwd: str | Path | None) -> str:
         return ""
     try:
         resolved = Path(cwd).expanduser().resolve()
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[scs_session_router] detect_git_root resolve failed: {type(_exc).__name__}: {_exc}\n")
         return ""
     home = Path.home().resolve()
     if resolved == home:
@@ -171,7 +174,8 @@ def detect_git_root(cwd: str | Path | None) -> str:
         if top == home:
             return ""
         return str(top)
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[scs_session_router] detect_git_root git failed: {type(_exc).__name__}: {_exc}\n")
         return ""
 
 
@@ -227,7 +231,7 @@ def _write_registry_locked(data: dict[str, Any], reg_path: Path, *, updated_by: 
         "sessions": data.get("sessions") or {},
     }
     payload["hmac_sig"] = sign_registry(payload, reg_path)
-    tmp = reg_path.with_suffix(f".json.tmp.{os.getpid()}")
+    tmp = reg_path.with_suffix(f".json.tmp.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}")
     tmp.write_text(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
     os.replace(tmp, reg_path)
     return payload
@@ -515,7 +519,8 @@ def _path_within_workspace(cand: str, ws_root: str) -> bool:
         ws_s = str(ws_p).rstrip("/")
         c_s = str(cand_p)
         return c_s == ws_s or c_s.startswith(ws_s + "/")
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[scs_session_router] path containment check failed: {type(_exc).__name__}: {_exc}\n")
         return False
 
 
@@ -642,8 +647,8 @@ def _extract_dispatch_context_paths(
             if cur_dir:
                 try:
                     cur_dir = str(Path(cur_dir).expanduser().resolve())
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    sys.stderr.write(f"[scs_session_router] {type(_exc).__name__}: {_exc}\n")
                 eff_cwds.append(cur_dir)
                 paths.append(cur_dir)
             for cd_rx in (
@@ -663,8 +668,8 @@ def _extract_dispatch_context_paths(
                             if cur_dir not in eff_cwds:
                                 eff_cwds.append(cur_dir)
                             paths.append(cur_dir)
-                        except Exception:
-                            pass
+                        except Exception as _exc:
+                            sys.stderr.write(f"[scs_session_router] {type(_exc).__name__}: {_exc}\n")
             raw_toks: list[str] = []
             for q_rx in (r"'([^']+)'", r'"([^"]+)"'):
                 for m_q in re.finditer(q_rx, cmd_str):

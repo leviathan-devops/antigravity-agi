@@ -16,6 +16,7 @@ cross-repo diagnostic read hijacking and `$HOME/.git` poisoning:
        server-returned `agent_id`s (zero hardcoded raw IDs!).
 """
 from __future__ import annotations
+import sys
 
 import fcntl
 import json
@@ -28,10 +29,10 @@ from pathlib import Path
 from typing import Any
 
 import tencentdb_client as tdai_client
-from tencentdb_state_store import open_db, resolve_state_dir as _resolve_state_dir
+from tencentdb_state_store import open_db, resolve_state_dir as _resolve_state_dir, run_write_tx
 
 CANONICAL_DOMAINS: tuple[dict[str, str], ...] = (
-    {"slug": "agt-example-app", "desc": "example-project Vision trading intelligence, Pine IDE, MT5, and visual eval domain"},
+    {"slug": "agt-visual-app", "desc": "Visual application, canvas IDE, and visual evaluation domain"},
     {"slug": "agt-ag-setup", "desc": "Antigravity harness, plugin engineering, container testing, and platform ops"},
     {"slug": "agt-epoch-seal", "desc": "EpochSeal v6.0 memory OS, Paragon Kernel v2, Hydra bridge, and lifecycle hooks"},
     {"slug": "agt-jarvis-factory", "desc": "Jarvis factory, OMP desks, worker fleets, and orchestration pipelines"},
@@ -90,7 +91,8 @@ def detect_git_root(cwd: str | Path | None) -> str:
         return ""
     try:
         resolved = Path(cwd).expanduser().resolve()
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[tencentdb_domain_router] detect_git_root: {type(_exc).__name__}: {_exc}\n")
         return ""
     home = Path.home().resolve()
     if resolved == home:
@@ -111,7 +113,8 @@ def detect_git_root(cwd: str | Path | None) -> str:
         if top == home:
             return ""
         return str(top)
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[tencentdb_domain_router] detect_git_root: {type(_exc).__name__}: {_exc}\n")
         return ""
 
 
@@ -122,8 +125,8 @@ def classify_path_to_domain(path_or_text: str) -> str:
         return FALLBACK_DOMAIN
     low = raw.lower()
 
-    if any(k in low for k in ("example-project", "canvas-app", "pine-ide", "pine_ide", "mt5", "tradingview")):
-        return "agt-example-app"
+    if any(k in low for k in ("visual-app", "canvas-ide", "canvas_ide")):
+        return "agt-visual-app"
     if any(k in low for k in ("antigravity-intercom", "intercom_jobs", "bridge_grants", "handover-inbox")):
         return "agt-intercom-board"
     if any(k in low for k in ("epoch-seal", "epochseal", "mimocode-memory-core", "hydra-bridge", "paragon-kernel", "antigravity-swe-core", "hook-cortex")):
@@ -132,7 +135,9 @@ def classify_path_to_domain(path_or_text: str) -> str:
         return "agt-media-hyperframes"
     if any(k in low for k in ("arsumbris", "ars-umbris", "graphify", "ripwire", "semantica", "knowledge-graph", "c2kg")):
         return "agt-aether-graphs"
-    if any(k in low for k in ("jarvis-agent-manager", "jarvis_factory", "omp", "mimocode", "herdr", "hydra-mode")):
+    if any(k in low for k in ("jarvis-agent-manager", "jarvis_factory", "mimocode", "herdr", "hydra-mode")) or re.search(
+        r"(?:^|[/_\-\s])omp(?:-src|[/_\-\s]|$)", low
+    ):
         return "agt-jarvis-factory"
     if any(k in low for k in ("container-testing", "agy-container-test", "cloudflare-manager", "gemini-suite", "antigravity/tools", ".gemini/config")):
         return "agt-ag-setup"
@@ -361,9 +366,7 @@ def record_domain_turn_signals(
     - Generic unattributed `shell_cmd`s (which classify to `FALLBACK_DOMAIN`) NEVER challenge an
       already-anchored project domain!
     """
-    con = open_db(db_path)
-    _ensure_router_tables(con)
-    try:
+    def _tx(con: sqlite3.Connection) -> dict[str, Any]:
         row = con.execute(
             "SELECT domain_slug, agent_id, scores_json, challenger_slug, consecutive_challenger_turns, "
             "turn_count, last_turn_id, turn_signals_json "
@@ -479,11 +482,7 @@ def record_domain_turn_signals(
         persisted_bucket: dict[str, Any] = dict(turn_scores)
         if mutating_counted:
             persisted_bucket["__mutating_counted__"] = True
-        if provision_live and (flipped or not current_agent_id):
-            prov = resolve_agent_id(current_slug)
-            current_agent_id = prov["agent_id"]
 
-        con.execute("BEGIN IMMEDIATE")
         con.execute(
             """
             INSERT INTO session_domain_anchor(
@@ -515,8 +514,6 @@ def record_domain_turn_signals(
                 time.time(),
             ),
         )
-        con.commit()
-
         return {
             "conv_id": conv_id,
             "domain_slug": current_slug,
@@ -527,8 +524,27 @@ def record_domain_turn_signals(
             "turn_count": turn_count,
             "scores": scores,
         }
+
+    # Ensure tables exist before opening write tx (never hold SQLite lock during live HTTP provisioning!)
+    _init_con = open_db(db_path)
+    try:
+        _ensure_router_tables(_init_con)
     finally:
-        con.close()
+        _init_con.close()
+
+    res = run_write_tx(_tx, db_path=db_path)
+    if provision_live and (res["flipped"] or not res["agent_id"]):
+        prov = resolve_agent_id(res["domain_slug"])
+        new_aid = str(prov.get("agent_id") or "")
+        if new_aid:
+            def _stamp_aid(con: sqlite3.Connection) -> None:
+                con.execute(
+                    "UPDATE session_domain_anchor SET agent_id = ?, updated_at = ? WHERE conv_id = ?",
+                    (new_aid, time.time(), conv_id),
+                )
+            run_write_tx(_stamp_aid, db_path=db_path)
+            res["agent_id"] = new_aid
+    return res
 
 
 def get_session_domain_anchor(conv_id: str, db_path: Path | None = None) -> dict[str, Any] | None:

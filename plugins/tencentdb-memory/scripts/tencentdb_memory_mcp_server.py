@@ -1,18 +1,16 @@
 #!/usr/bin/env python3
 """Antigravity TencentDB Agent Memory MCP server (isolated antigravity-swe profile).
 
-Provides cross-session recall, symbolic CanvasGraph checkpointing, parallel-session
-workspace pulse, hot-context offload retrieval, and RSI skill/wiki publishing.
+Provides cross-session domain-aware recall, symbolic CanvasGraph checkpointing, parallel-session
+workspace pulse, hot-context offload retrieval (`/v2/offload/query-mmd` + L0), unified LLM-Wiki
+knowledge search (FTS5 + MemoryKnowledge :8421 + MemoryCore :8420), and RSI skill/fact lifecycle.
 """
 from __future__ import annotations
 
 import json
-import os
-import re
 import sys
 import uuid
 from pathlib import Path
-from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -27,8 +25,10 @@ from tencentdb_client import (  # noqa: E402
     kb_card_upsert,
     kb_catalog,
     kb_lookup,
+    knowledge_search,
     knowledge_upsert,
     latest_l0_records,
+    offload_get,
     recall,
     redact,
     skill_publish,
@@ -36,16 +36,20 @@ from tencentdb_client import (  # noqa: E402
     store_fact,
     store_offload,
 )
+from tencentdb_output_hooks import (  # noqa: E402
+    prune_atomic_facts,
+    publish_verified_skill,
+)
 
 mcp = FastMCP(
     "tdai-memory",
     instructions=(
-        "Persistent workspace-wide memory, hybrid precision Knowledge Base (FTS5 catalog + TencentDB L0/L1/L2/L3), "
-        "hot-context offload retrieval, cross-session awareness, and RSI layer for Google Antigravity "
-        "(isolated antigravity-swe profile). Call tdai_kb_lookup FIRST whenever internal projects, compilers, bibles, "
-        "or domain jargon are mentioned. Call tdai_recall and tdai_workspace_pulse before cold exploration or editing "
-        "shared files. Call tdai_checkpoint before compaction or at milestones, and tdai_kb_card_upsert / "
-        "tdai_skill_publish / tdai_knowledge_upsert when distilling reusable architecture or fixes."
+        "Persistent workspace-wide memory, hybrid precision Knowledge Base (FTS5 catalog + TencentDB L0/L1/L2/L3 + "
+        "MemoryKnowledge :8421), hot-context offload retrieval, cross-session awareness, and RSI layer for Google "
+        "Antigravity (isolated antigravity-swe profile). Call tdai_kb_lookup FIRST whenever internal projects, "
+        "compilers, bibles, or domain jargon are mentioned. Call tdai_recall and tdai_workspace_pulse before cold "
+        "exploration or editing shared files. Call tdai_checkpoint before compaction or at milestones, and "
+        "tdai_kb_card_upsert / tdai_skill_publish / tdai_knowledge_upsert when distilling reusable architecture or fixes."
     ),
 )
 
@@ -60,8 +64,9 @@ def _format_recall(data: dict) -> str:
     if data.get("l1"):
         lines.append("[L1 atomic facts]")
         for item in data["l1"]:
+            dom = f" ({item['domain_slug']})" if item.get("domain_slug") else ""
             text = item.get("content") or item.get("text") or json.dumps(item, ensure_ascii=False)
-            lines.append(f"- {redact(str(text))[:1000]}")
+            lines.append(f"-{dom} {redact(str(text))[:1000]}")
     if data.get("l2"):
         lines.append("[L2 scenario blocks]")
         for item in data["l2"]:
@@ -70,8 +75,9 @@ def _format_recall(data: dict) -> str:
         lines.append("[L0 records & checkpoints]")
         for item in data["l0"]:
             mid = item.get("id", "")
+            dom = f" | {item['domain_slug']}" if item.get("domain_slug") else ""
             text = redact(str(item.get("content", "")))[:1200]
-            lines.append(f"- [{mid}] {text}")
+            lines.append(f"- [{mid}{dom}] {text}")
     if data.get("errors"):
         lines.append("[errors]")
         lines.extend(f"- {e}" for e in data["errors"])
@@ -79,21 +85,21 @@ def _format_recall(data: dict) -> str:
 
 
 @mcp.tool()
-def tdai_recall(query: str, limit: int = 8, layers: str = "l0,l1,l2,l3") -> str:
-    """Semantic recall across L0 (logs/checkpoints), L1 (atomic facts), L2 (scenarios), and L3 (workspace persona)."""
+def tdai_recall(query: str, limit: int = 8, layers: str = "l0,l1,l2,l3", domain: str = "") -> str:
+    """Semantic recall across primary + domain agents on L0 (logs/checkpoints), L1 (atomic facts), L2 (scenarios), and L3."""
     try:
         layer_list = [x.strip() for x in layers.split(",") if x.strip()]
-        return _format_recall(recall(query, limit=limit, layers=layer_list))
+        return _format_recall(recall(query, limit=limit, layers=layer_list, domain=domain))
     except TdaiMemoryError as exc:
         return f"TDAI_ERROR: {exc}"
 
 
 @mcp.tool()
-def tdai_workspace_pulse(limit: int = 8) -> str:
+def tdai_workspace_pulse(limit: int = 8, workspace: str = "") -> str:
     """Cross-session awareness: return recent Antigravity session pulses, active worktrees/branches, and latest checkpoints."""
     try:
-        pulses = {"l0": latest_l0_records("[AGY-PULSE]", limit=limit)}
-        checkpoints = {"l0": latest_l0_records("[AGY-CHECKPOINT]", limit=min(limit, 5))}
+        pulses = {"l0": latest_l0_records("[AGY-PULSE]", limit=limit, workspace=workspace)}
+        checkpoints = {"l0": latest_l0_records("[AGY-CHECKPOINT]", limit=min(limit, 5), workspace=workspace)}
         parts = ["=== RECENT CROSS-SESSION PULSES ===", _format_recall(pulses)]
         parts.append("\n=== LATEST SYMBOLIC CHECKPOINTS ===")
         parts.append(_format_recall(checkpoints))
@@ -171,20 +177,28 @@ def tdai_offload_store(tool_name: str, raw_output: str, conversation_id: str = "
 
 
 @mcp.tool()
-def tdai_offload_get(ref_id_or_query: str, limit: int = 4) -> str:
-    """Retrieve an offloaded hot-context artifact (large test log, stack trace, or command output) by ref ID or query."""
+def tdai_offload_get(ref_id_or_query: str, limit: int = 4, session_id: str = "") -> str:
+    """Retrieve an offloaded hot-context artifact via `/v2/offload/query-mmd` and L0 `[AGY-OFFLOAD]` search."""
     try:
-        q = ref_id_or_query.strip()
-        if "[AGY-OFFLOAD]" not in q:
-            q = f"[AGY-OFFLOAD] {q}"
-        return _format_recall(recall(q, limit=limit, layers=("l0",)))
+        res = offload_get(ref_id_or_query, session_id=session_id, limit=limit)
+        lines: list[str] = []
+        if res.get("mmd"):
+            lines.append("[MMD offloaded tool outputs]")
+            for item in res["mmd"]:
+                lines.append(f"- {redact(json.dumps(item, ensure_ascii=False))[:1400]}")
+        if res.get("l0"):
+            lines.append(_format_recall({"l0": res["l0"]}))
+        if res.get("errors"):
+            lines.append("[errors]")
+            lines.extend(f"- {e}" for e in res["errors"])
+        return "\n".join(lines) if lines else "(no offloaded outputs matched)"
     except TdaiMemoryError as exc:
         return f"TDAI_ERROR: {exc}"
 
 
 @mcp.tool()
 def tdai_knowledge_upsert(title: str, content: str, tags: str = "") -> str:
-    """Write or update an LLM-Wiki / structured architecture knowledge entry in TencentDB."""
+    """Write or update an LLM-Wiki / structured architecture knowledge entry in TencentDB + FTS5 catalog."""
     try:
         return json.dumps(knowledge_upsert(title=title, content=content, tags=tags), ensure_ascii=False)
     except TdaiMemoryError as exc:
@@ -193,21 +207,61 @@ def tdai_knowledge_upsert(title: str, content: str, tags: str = "") -> str:
 
 @mcp.tool()
 def tdai_knowledge_search(query: str, limit: int = 6) -> str:
-    """Search distilled LLM-Wiki knowledge entries and L1/L2 memory for a topic."""
+    """Search distilled LLM-Wiki knowledge across local FTS5 KB cards, live MemoryKnowledge (:8421), and MemoryCore (:8420)."""
     try:
-        return _format_recall(recall(f"[AGY-WIKI] {query}", limit=limit, layers=("l0", "l1", "l2")))
+        res = knowledge_search(query=query, limit=limit)
+        lines: list[str] = []
+        if res.get("catalog_hits"):
+            lines.append("=== STRUCTURED WIKI / KB CARDS (FTS5) ===")
+            for h in res["catalog_hits"]:
+                lines.append(
+                    f"- [{h['card_id']}] ({h['project']} / {h['category']}) {h['title']}\n"
+                    f"  summary: {h['summary']}\n"
+                    f"  details: {h['details'][:800]}"
+                )
+        if res.get("memory_knowledge_hits"):
+            lines.append("\n=== LIVE MEMORYKNOWLEDGE (:8421) WIKI HITS ===")
+            for hit in res["memory_knowledge_hits"]:
+                wname = hit.get("wiki_name") or hit.get("wiki_id") or "wiki"
+                lines.append(f"- [{wname}] {redact(json.dumps(hit, ensure_ascii=False))[:800]}")
+        lines.append("\n=== TENCENTDB HYBRID RECALL (L0/L1/L2) ===")
+        lines.append(_format_recall(res["tencentdb_hits"]))
+        if res.get("memory_knowledge_errors"):
+            lines.append("\n[knowledge_warnings]")
+            lines.extend(f"- {e}" for e in res["memory_knowledge_errors"])
+        return "\n".join(lines)
     except TdaiMemoryError as exc:
         return f"TDAI_ERROR: {exc}"
 
 
 @mcp.tool()
-def tdai_skill_publish(name: str, description: str, content: str, tags: str = "") -> str:
+def tdai_skill_publish(name: str, description: str, content: str, tags: str = "", domain: str = "") -> str:
     """RSI loop: publish a distilled reusable skill or macro-pattern into TencentDB skill memory."""
     try:
+        if domain.strip():
+            return json.dumps(
+                publish_verified_skill(
+                    domain_slug=domain.strip(),
+                    name=name,
+                    description=description,
+                    content=content,
+                ),
+                ensure_ascii=False,
+            )
         return json.dumps(
             skill_publish(name=name, description=description, content=content, tags=tags),
             ensure_ascii=False,
         )
+    except TdaiMemoryError as exc:
+        return f"TDAI_ERROR: {exc}"
+
+
+@mcp.tool()
+def tdai_prune_facts(domain: str, fact_ids: str) -> str:
+    """Prune superseded L1 atomic fact IDs (comma-separated) from a TencentDB domain agent."""
+    try:
+        ids = [x.strip() for x in fact_ids.split(",") if x.strip()]
+        return json.dumps(prune_atomic_facts(domain_slug=domain.strip(), fact_ids=ids), ensure_ascii=False)
     except TdaiMemoryError as exc:
         return f"TDAI_ERROR: {exc}"
 
@@ -288,7 +342,7 @@ def tdai_csa_upsert(
     au_canon_refs: str = "",
     keywords: str = "",
 ) -> str:
-    """Upsert a First-Class Canonical Software Architecture (CSA) — plug-and-play evolved software architecture templates (e.g. aether-agent-backend-v2, jesl-microstructures, aether-machine) stored in TencentDB + FTS5."""
+    """Upsert a First-Class Canonical Software Architecture (CSA) — plug-and-play evolved software architecture templates stored in TencentDB + FTS5."""
     try:
         return json.dumps(
             csa_upsert(
@@ -311,7 +365,7 @@ def tdai_csa_upsert(
 
 @mcp.tool()
 def tdai_csa_lookup(query: str, domain: str = "", limit: int = 8) -> str:
-    """Lookup First-Class Canonical Software Architectures (CSA) — the 3rd runtime artifact class alongside Tools and Skills — returning exact boilerplate paths, contracts, adaptation checklists, and Ars Umbris canon refs."""
+    """Lookup First-Class Canonical Software Architectures (CSA) returning exact boilerplate paths, contracts, adaptation checklists, and Ars Umbris canon refs."""
     try:
         res = csa_lookup(query=query, domain=domain, limit=limit)
         lines: list[str] = [f"TERMS: {', '.join(res['terms_extracted'])}"]
@@ -345,12 +399,11 @@ def tdai_csa_list(domain: str = "") -> str:
 
 @mcp.tool()
 def tdai_health() -> str:
-    """Inspect TencentDB Memory Core health, Knowledge/Hub status, and the isolated Antigravity profile IDs."""
+    """Inspect TencentDB Memory Core health, live 768d embedding bridge, Knowledge/Hub status, and Antigravity profile IDs."""
     try:
         return json.dumps(health(), ensure_ascii=False, indent=2)
     except TdaiMemoryError as exc:
         return f"TDAI_ERROR: {exc}"
-
 
 
 if __name__ == "__main__":

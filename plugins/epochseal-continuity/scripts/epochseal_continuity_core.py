@@ -2790,6 +2790,7 @@ def allocate_proportional_wakeup_bundle(
         share = min(s.max_chars, int(rem * (s.max_chars / opt_sum)))
         allocated[s.key] = max(120, share) if rem >= 120 else 0
 
+    emitted_slots = []
     for s in SECTION_SLOTS:
         txt = (sections.get(s.key) or "").strip()
         if not txt:
@@ -2800,6 +2801,7 @@ def allocate_proportional_wakeup_bundle(
         if len(txt) > cap:
             txt = trim_at_sentence_boundary(txt, cap)
         out_parts.append(txt)
+        emitted_slots.append(s)
 
     bundle = "\n\n".join(out_parts)
     if len(bundle) <= total_cap and len(bundle.encode("utf-8")) <= total_cap:
@@ -2808,7 +2810,9 @@ def allocate_proportional_wakeup_bundle(
     overflow = max(len(bundle) - total_cap, len(bundle.encode("utf-8")) - total_cap)
     trimmed: list[str] = [out_parts[0]] if hdr else []
     idx = 1 if hdr else 0
-    for s in present_slots:
+    for s in emitted_slots:
+        if idx >= len(out_parts):
+            break
         part = out_parts[idx]
         idx += 1
         if overflow > 0 and not s.required and len(part) > 140:

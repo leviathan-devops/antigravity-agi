@@ -6,6 +6,7 @@
  * Sigma/Graphology KnowledgeGraph) directly into Antigravity's sidecar iframe (DeepMind mujoco_studio pattern).
  */
 import { spawn } from 'node:child_process';
+import { timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
 import { homedir } from 'node:os';
@@ -14,11 +15,14 @@ import { join } from 'node:path';
 const BIND_HOST = '127.0.0.1';
 const SIDECAR_PORT = Number(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || 0);
 const UI_TOKEN = process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '';
+const COOKIE_NAME = 'tdai_sidecar_tok';
 
 function _loadJsonSafe(p) {
   try {
     if (existsSync(p)) return JSON.parse(readFileSync(p, 'utf-8'));
-  } catch {}
+  } catch (err) {
+    console.warn(`[tencentdb-studio] _loadJsonSafe(${p}) failed: ${err?.message || err}`);
+  }
   return {};
 }
 const AGI_CFG = _loadJsonSafe(join(homedir(), '.antigravity-agi', 'config.json'));
@@ -41,7 +45,8 @@ let upstreamBootPromise = null;
 function readAdminKey() {
   try {
     return readFileSync(ADMIN_KEY_FILE, 'utf-8').trim();
-  } catch {
+  } catch (err) {
+    console.error(`[tencentdb-studio] readAdminKey failed (${ADMIN_KEY_FILE}): ${err?.message || err}`);
     return '';
   }
 }
@@ -50,7 +55,8 @@ async function isUpstreamAlive() {
   try {
     const res = await fetch(`${UPSTREAM_ORIGIN}/health`, { signal: AbortSignal.timeout(1200) });
     return res.ok;
-  } catch {
+  } catch (err) {
+    console.warn(`[tencentdb-studio] isUpstreamAlive probe failed: ${err?.message || err}`);
     return false;
   }
 }
@@ -111,8 +117,8 @@ async function resolveAutoSession() {
       };
       return cachedUserSession;
     }
-  } catch {
-    // non-fatal; user can still log in manually
+  } catch (err) {
+    console.warn(`[tencentdb-studio] non-fatal error: ${err?.message || err}`);
   }
   return null;
 }
@@ -133,7 +139,7 @@ function buildHeadBridge(token, sessionObj) {
     if (autoSess && !localStorage.getItem('tdai-panel.session')) {
       localStorage.setItem('tdai-panel.session', JSON.stringify(autoSess));
     }
-  } catch (_) {}
+  } catch (err) { console.warn('[tencentdb-studio] non-fatal:', err?.message || err); }
 
   function appendTok(raw) {
     if (!tok || typeof raw !== 'string') return raw;
@@ -176,7 +182,7 @@ function buildHeadBridge(token, sessionObj) {
   };
   var origSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.send = function() {
-    try { if (tok) this.setRequestHeader('X-Sidecar-Token', tok); } catch (_) {}
+    try { if (tok) this.setRequestHeader('X-Sidecar-Token', tok); } catch (err) { console.warn('[tencentdb-studio] non-fatal:', err?.message || err); }
     return origSend.apply(this, arguments);
   };
 
@@ -210,11 +216,50 @@ function rewriteJsDynamicChunks(jsText, token) {
     .replace(/(["'])(\/logo\.png)\1/g, `$1$2?token=${enc}$1`);
 }
 
+function parseCookies(headerVal) {
+  const map = {};
+  if (!headerVal || typeof headerVal !== 'string') return map;
+  for (const part of headerVal.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) {
+      try {
+        map[k] = decodeURIComponent(v);
+      } catch (err) {
+        console.warn(`[tencentdb-studio] cookie decode failed for ${k}: ${err?.message || err}`);
+        map[k] = v;
+      }
+    }
+  }
+  return map;
+}
+
+function tokensEqual(provided, expected) {
+  if (!provided || !expected) return false;
+  const a = Buffer.from(String(provided), 'utf-8');
+  const b = Buffer.from(String(expected), 'utf-8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+function extractProvidedToken(req, urlObj) {
+  const hdr = req.headers['x-sidecar-token'];
+  if (typeof hdr === 'string' && hdr.trim()) return hdr.trim();
+  const qTok = urlObj.searchParams.get('token') || urlObj.searchParams.get('_sidecar_token');
+  if (qTok && qTok.trim()) return qTok.trim();
+  const cookies = parseCookies(req.headers.cookie);
+  if (cookies[COOKIE_NAME]) return cookies[COOKIE_NAME];
+  return '';
+}
+
 function validateSidecarToken(req, urlObj) {
-  if (!UI_TOKEN) return true;
-  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return true;
-  const provided = req.headers['x-sidecar-token'] || urlObj.searchParams.get('token');
-  return provided === UI_TOKEN;
+  // Fail-closed: NEVER allow unauthenticated GET or missing UI_TOKEN bypass
+  if (!UI_TOKEN) return false;
+  if (req.method === 'OPTIONS') return true;
+  const provided = extractProvidedToken(req, urlObj);
+  return tokensEqual(provided, UI_TOKEN);
 }
 
 function stripTokenParam(rawUrl) {
@@ -236,7 +281,12 @@ function proxyRequest(req, res, upstreamPath, transformFn = null) {
   const incomingKey = fwdHeaders['x-tdai-user-key'];
   if (incomingKey === PROXY_KEY_SENTINEL) {
     const realKey = readAdminKey();
-    if (realKey) fwdHeaders['x-tdai-user-key'] = realKey;
+    if (!realKey) {
+      res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ error: 'sidecar_admin_key_unavailable' }));
+      return;
+    }
+    fwdHeaders['x-tdai-user-key'] = realKey;
   }
 
   const upstreamReq = httpRequest(
@@ -379,15 +429,29 @@ function renderLiteHubHtml(token) {
 const server = createServer(async (req, res) => {
   const urlObj = new URL(req.url || '/', `http://127.0.0.1:${SIDECAR_PORT || 80}`);
 
-  if (urlObj.pathname === '/preload.js') {
-    res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(PRELOAD_JS);
+  if (urlObj.pathname === '/health' || urlObj.pathname === '/healthz') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ ok: true, mode: BRAIN1_MODE, upstream: UPSTREAM_ORIGIN }));
     return;
   }
 
   if (!validateSidecarToken(req, urlObj)) {
-    res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify({ error: 'unauthorized' }));
+    return;
+  }
+
+  const queryTok = urlObj.searchParams.get('token') || urlObj.searchParams.get('_sidecar_token');
+  const setCookieHeader =
+    queryTok && tokensEqual(queryTok.trim(), UI_TOKEN)
+      ? `${COOKIE_NAME}=${encodeURIComponent(UI_TOKEN)}; Path=/; HttpOnly; SameSite=Strict`
+      : null;
+
+  if (urlObj.pathname === '/preload.js') {
+    const hdrs = { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-store' };
+    if (setCookieHeader) hdrs['Set-Cookie'] = setCookieHeader;
+    res.writeHead(200, hdrs);
+    res.end(PRELOAD_JS);
     return;
   }
 
@@ -426,7 +490,9 @@ const server = createServer(async (req, res) => {
       return;
     }
     const html = renderLiteHubHtml(UI_TOKEN);
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    const liteHdrs = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' };
+    if (setCookieHeader) liteHdrs['Set-Cookie'] = setCookieHeader;
+    res.writeHead(200, liteHdrs);
     res.end(html);
     return;
   }
@@ -438,6 +504,7 @@ const server = createServer(async (req, res) => {
     const autoSession = await resolveAutoSession();
     proxyRequest(req, res, '/', (buf, hdrs) => {
       hdrs['content-type'] = 'text/html; charset=utf-8';
+      if (setCookieHeader) hdrs['set-cookie'] = setCookieHeader;
       let html = buf.toString('utf-8');
       html = rewriteHtmlAssets(html, UI_TOKEN);
       const bridge = buildHeadBridge(UI_TOKEN, autoSession);

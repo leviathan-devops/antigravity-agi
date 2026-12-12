@@ -176,7 +176,8 @@ def _read_transcript_steps_batch(
         for raw_line in reversed(lines):
             try:
                 obj = json.loads(raw_line)
-            except Exception:
+            except Exception as _exc:
+                sys.stderr.write(f"[scs_cli] transcript line decode failed: {type(_exc).__name__}: {_exc}\n")
                 continue
             if not isinstance(obj, dict):
                 continue
@@ -452,10 +453,20 @@ def main(argv: list[str] | None = None) -> int:
             "rebuild-index",
             "rebuild-canvas-app-index",
             "status",
+            "calibrate",
+            "git-gate",
         ),
     )
     ap.add_argument("--project", default="")
-    args = ap.parse_args(argv)
+    args, passthrough = ap.parse_known_args(argv)
+
+    if args.command == "calibrate":
+        import scs_calibrate
+        return int(scs_calibrate.main(passthrough) or 0)
+
+    if args.command == "git-gate":
+        import scs_git_gate
+        return int(scs_git_gate.main(passthrough) or 0)
 
     if args.command == "rebuild-index":
         if not args.project:

@@ -170,8 +170,8 @@ def pass1_5_structural_conflicts(
                                 "detail": f"ConflictDetector flagged `{p_inv}` vs SEALED `{s_inv}` on {sym}",
                             })
                             continue
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        sys.stderr.write(f"[scs_stop_auditor] {type(_exc).__name__}: {_exc}\n")
                 # Polarity inversion check on same symbol outcome (e.g., approved/enabled vs rejected/disabled)
                 if (
                     ("disable" in p_out and "enable" in s_out)
@@ -201,7 +201,8 @@ def _git_diff_stat(repo: Path) -> str:
             timeout=2.0,
         )
         return proc.stdout.strip()[:2000] if proc.returncode == 0 else ""
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[scs_stop_auditor] git diff stat failed: {type(_exc).__name__}: {_exc}\n")
         return ""
 
 

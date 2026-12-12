@@ -210,7 +210,7 @@ if __name__ == "__main__":
     with_prov = "--with-provisional" in sys.argv
     pos_args = [a for a in sys.argv[1:] if not a.startswith("--")]
     root = Path(pos_args[0]) if pos_args else Path(
-        os.environ.get("AGY_CONTEXT_GRAPHS_ROOT", str(Path.home() / "Workspace" / "Workspace" / "CONTEXT_GRAPHS"))
+        os.environ.get("AGY_CONTEXT_GRAPHS_ROOT", str(Path.home() / "Workspace" / "CONTEXT_GRAPHS"))
     )
     seed(root, with_provisional=with_prov)
     print(f"SEEDED_DUAL_GRAPHS:{root}:auth={53 if with_prov else 52}:fail=12")

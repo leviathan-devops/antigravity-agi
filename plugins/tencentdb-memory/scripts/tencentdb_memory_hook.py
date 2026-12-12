@@ -30,7 +30,9 @@ import tencentdb_domain_router as domain_router  # noqa: E402
 import tencentdb_output_hooks as output_hooks  # noqa: E402
 import tencentdb_state_store as store  # noqa: E402
 
-OPERATOR_PROFILE_PATH = Path("~/.antigravity-agi/data/docs/OPERATOR_COGNITIVE_PROFILE_V1.md").expanduser()
+OPERATOR_PROFILE_PATH = Path(
+    str(Path.home() / "Workspace" / "docs" / "OPERATOR_COGNITIVE_PROFILE_V1.md")
+)
 OFFLOAD_CHAR_THRESHOLD = 8_000
 SCENARIO_MIRROR_MIN_INTERVAL_SEC = 180.0
 
@@ -69,7 +71,8 @@ def _load_operator_profile_digest(max_chars: int = 350) -> str:
             body = re.sub(r"^##[^\n]*\n+", "", m.group(0)).strip()
             return body[:max_chars]
         return txt.strip()[:max_chars]
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[tencentdb_memory_hook] _load_operator_profile_digest: {type(_exc).__name__}: {_exc}\n")
         return ""
 
 
@@ -136,6 +139,10 @@ def handle_session_start(payload: dict[str, Any]) -> dict[str, Any]:
 
     if is_primary and os.environ.get("AGY_DISABLE_TDAI") != "1":
         try:
+            output_hooks.drain_output_retry_wal(max_items=3, timeout=1.5)
+        except Exception as _exc:
+            sys.stderr.write(f"[tencentdb_memory_hook] drain_output_retry_wal: {type(_exc).__name__}: {_exc}\n")
+        try:
             tdai_boot = output_hooks.auto_recall_and_load_mmd(
                 conv_id, domain_slug, ws_name or domain_slug, limit=4, timeout=2.5
             )
@@ -146,8 +153,8 @@ def handle_session_start(payload: dict[str, Any]) -> dict[str, Any]:
                     f"Domain MemoryCore Anchor: domain=`{domain_slug}` agent=`{tdai_boot.get('agent_id','')}` "
                     f"(L1={len(tdai_boot.get('l1') or [])}, L2={len(tdai_boot.get('l2') or [])}, {mmd_tag})"
                 )
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[tencentdb_memory_hook] handle_session_start: {type(_exc).__name__}: {_exc}\n")
 
     if os.environ.get("AGY_DISABLE_TDAI") != "1":
         try:
@@ -156,7 +163,9 @@ def handle_session_start(payload: dict[str, Any]) -> dict[str, Any]:
             if l3 and isinstance(l3[0], dict) and l3[0].get("content"):
                 sections.append("L3 Workspace Persona:\n" + tdai_client.redact(str(l3[0]["content"]))[:320])
 
-            latest_cks = tdai_client.latest_l0_records("[AGY-CHECKPOINT]", limit=1, timeout=3.0, workspace=ws_name)
+            latest_cks = tdai_client.latest_l0_records(
+                "[AGY-CHECKPOINT]", limit=1, timeout=3.0, session_id=conv_id, workspace=ws_name
+            )
             if latest_cks:
                 sections.append("Latest Checkpoint:\n" + tdai_client.redact(str(latest_cks[0].get("content", "")))[:520])
 
@@ -213,15 +222,15 @@ def _extract_recent_messages_for_compact(transcript_path: str, limit: int = 8) -
         return []
     msgs: list[dict[str, Any]] = []
     try:
-        with p.open("r", encoding="utf-8", errors="replace") as fh:
-            lines = fh.readlines()[-120:]
+        lines = store.read_tail_lines(p, max_bytes=store.TAIL_READ_MAX_BYTES, max_lines=120)
         for raw in lines:
             s = raw.strip()
             if not s or s[0] != "{":
                 continue
             try:
                 obj = json.loads(s)
-            except Exception:
+            except Exception as _exc:
+                sys.stderr.write(f"[tencentdb_memory_hook] _extract_recent_messages_for_compact: {type(_exc).__name__}: {_exc}\n")
                 continue
             typ = str(obj.get("type") or "").upper()
             if typ == "USER_INPUT":
@@ -402,7 +411,8 @@ def _track_and_mirror_memory_write(payload: dict[str, Any], conv_id: str, transc
         # One-way Threads -> TencentDB mirror (zero import of antigravity_threads!)
         slug_w = str(targs.get("slug") or "antigravity-journal").strip()
         mname_w = str(targs.get("name") or "").strip()
-        body_w = str(targs.get("facts") if tname == "threads_persist_durable_facts" else targs.get("body") or "").strip()
+        raw_body_w = targs.get("facts") if tname == "threads_persist_durable_facts" else targs.get("body")
+        body_w = str(raw_body_w if raw_body_w is not None else "").strip()
         title_w = str(targs.get("title") or (f"{slug_w}#micro/{mname_w}" if mname_w else slug_w)).strip()
         if body_w:
             try:
@@ -414,8 +424,8 @@ def _track_and_mirror_memory_write(payload: dict[str, Any], conv_id: str, transc
                     session_id=conv_id,
                     timeout=2.5,
                 )
-            except Exception:
-                pass
+            except Exception as _exc:
+                sys.stderr.write(f"[tencentdb_memory_hook] _track_and_mirror_memory_write: {type(_exc).__name__}: {_exc}\n")
 
 
 def handle_post_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
@@ -509,20 +519,26 @@ def handle_post_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
         if os.environ.get("AGY_DISABLE_TDAI") != "1":
             anc = domain_router.get_session_domain_anchor(conv_id) or {}
             dom_slug = str(anc.get("domain_slug") or domain_router.FALLBACK_DOMAIN)
+            ingest_ok = False
             try:
-                output_hooks.after_tool_call_offload(
+                off_res = output_hooks.after_tool_call_offload(
                     conv_id=conv_id, domain_slug=dom_slug, tool_name=tool_name, output_text=raw_output, timeout=3.0
                 )
-            except Exception:
-                pass
-            tdai_client.store_offload(
-                ref_id=ref_id,
-                tool_name=tool_name,
-                raw_output=raw_output,
-                conversation_id=conv_id,
-                step_idx=int(step_idx) if step_idx is not None else -1,
-                timeout=4.0,
-            )
+                ingest_ok = bool(off_res.get("ok"))
+                if not ingest_ok:
+                    store.log_hook_error("PostToolUse", "after_tool_call_offload", str(off_res.get("error") or off_res.get("code")))
+            except Exception as exc_off:
+                store.log_hook_error("PostToolUse", "after_tool_call_offload", exc_off)
+            # Single-write invariant: only fall back to L0 /v3/conversation/add when /v2/offload/ingest failed
+            if not ingest_ok:
+                tdai_client.store_offload(
+                    ref_id=ref_id,
+                    tool_name=tool_name,
+                    raw_output=raw_output,
+                    conversation_id=conv_id,
+                    step_idx=int(step_idx) if step_idx is not None else -1,
+                    timeout=4.0,
+                )
         def _add_offload(entry: dict[str, Any], _existed: bool) -> None:
             entry["is_primary"] = True
             offs = list(entry.get("offloads", []))
@@ -543,22 +559,27 @@ def handle_post_invocation(payload: dict[str, Any]) -> dict[str, Any]:
     if not conv_id or store.is_subagent_transcript(transcript_path):
         return {}
 
-    now = time.time()
-    def _should_mirror(entry: dict[str, Any], _existed: bool) -> bool:
-        last_ts = float(entry.get("last_scenario_mirror_ts", 0.0))
-        if last_ts > 0.0 and (now - last_ts) < SCENARIO_MIRROR_MIN_INTERVAL_SEC:
-            return False
-        entry["last_scenario_mirror_ts"] = now
-        return True
-
-    if not store.update_conv_state(conv_id, _should_mirror):
-        return {}
-
     try:
         ctx = _workspace_git_context(payload)
         dirty = list(ctx.get("modified") or [])[:12]
         if not dirty:
             return {}
+        now = time.time()
+        surface_key = f"{ctx.get('workspace') or ''}|{ctx.get('branch') or ''}|{','.join(dirty)}"
+        def _should_mirror(entry: dict[str, Any], _existed: bool) -> bool:
+            last_ts = float(entry.get("last_scenario_mirror_ts", 0.0))
+            last_hash = str(entry.get("last_scenario_hash") or "")
+            if last_hash == surface_key:
+                return False
+            if last_ts > 0.0 and (now - last_ts) < SCENARIO_MIRROR_MIN_INTERVAL_SEC:
+                return False
+            entry["last_scenario_mirror_ts"] = now
+            entry["last_scenario_hash"] = surface_key
+            return True
+
+        if not store.update_conv_state(conv_id, _should_mirror):
+            return {}
+
         anc = domain_router.get_session_domain_anchor(conv_id) or {}
         dom_slug = str(anc.get("domain_slug") or domain_router.FALLBACK_DOMAIN)
         output_hooks.mirror_scenario_delta(

@@ -30,7 +30,7 @@ import scs_index  # noqa: E402
 
 def get_codebase_graphs_root() -> Path:
     override = os.environ.get("AGY_CODEBASE_GRAPHS_ROOT", "").strip()
-    return Path(override) if override else (Path.home() / "Workspace" / "Workspace" / "CODEBASE_GRAPHS")
+    return Path(override) if override else (Path.home() / "Workspace" / "CODEBASE_GRAPHS")
 
 
 def expand_graphify_one_hop_callers(
@@ -61,8 +61,8 @@ def expand_graphify_one_hop_callers(
             head_ts = int(head_proc.stdout.strip())
             if gpath.stat().st_mtime < head_ts - 5:
                 notices.append(f"SCS_GRAPHIFY_CALLERS_STALE: {gpath} older than HEAD ({int(gpath.stat().st_mtime)} < {head_ts})")
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[scs_git_gate] {type(_exc).__name__}: {_exc}\n")
 
     try:
         raw = json.loads(gpath.read_text(encoding="utf-8"))
@@ -348,8 +348,8 @@ def check_dead_new_functions(
                         tgt_nm = id_to_name[tgt]
                         if src_nm not in added_short_names:
                             outside_refs.add(tgt_nm)
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[scs_git_gate] {type(_exc).__name__}: {_exc}\n")
 
     # 4. BFS reachability from existing production code (and externally-decorated entrypoints)
     live_ids: set[str] = set()
@@ -573,8 +573,8 @@ def run_git_gate(
                 "violation_count": len(violations),
             },
         )
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[scs_git_gate] {type(_exc).__name__}: {_exc}\n")
     return (0 if not violations else 2), result
 
 

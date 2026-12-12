@@ -12,6 +12,7 @@ so boilerplate/typo edits produce zero noise.
 from __future__ import annotations
 
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -36,8 +37,8 @@ def _candidate_git_repos(cwd: str, project: str = "") -> list[Path]:
             rps = [Path(str(rp)) for rp in (meta.get("repo_paths") or []) if rp]
             rps.sort(key=lambda x: len(str(x)), reverse=True)
             raw_cands.extend(rps)
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[scs_capture_nudge] {type(_exc).__name__}: {_exc}\n")
     # 2. Nested project subdirs under cwd (e.g. /workspace/example-app or /workspace/repos/example-app)
     if cwd:
         p = Path(cwd)
@@ -61,8 +62,8 @@ def _candidate_git_repos(cwd: str, project: str = "") -> list[Path]:
                 )
                 if top.returncode == 0 and top.stdout.strip():
                     raw_cands.append(Path(top.stdout.strip()))
-            except Exception:
-                pass
+            except Exception as _exc:
+                sys.stderr.write(f"[scs_capture_nudge] {type(_exc).__name__}: {_exc}\n")
 
     out: list[Path] = []
     seen: set[str] = set()
@@ -103,8 +104,8 @@ def _git_diff_summary(cwd: str, project: str = "") -> str:
             )
             if p2.returncode == 0 and p2.stdout.strip():
                 parts.append(p2.stdout.strip()[:1800])
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[scs_capture_nudge] {type(_exc).__name__}: {_exc}\n")
         if parts:
             return "\n".join(parts)
     return ""

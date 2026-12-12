@@ -5,7 +5,9 @@ so Antigravity memory never collides with or pollutes other harnesses.
 Secrets are read from disk on demand and never logged or written to memory.
 """
 from __future__ import annotations
+import sys
 
+import concurrent.futures
 import json
 import os
 import re
@@ -23,6 +25,11 @@ CONFIG_PATH = Path(
 KB_DB_PATH = Path(
     os.environ.get("AGY_TDAI_KB_DB_PATH", "~/.gemini/config/state/tdai-kb-catalog.sqlite")
 ).expanduser()
+DOMAIN_CACHE_PATH = Path(
+    os.environ.get("AGY_TDAI_DOMAIN_CACHE", "~/.gemini/config/state/tdai-domain-agents.json")
+).expanduser()
+EMBED_BRIDGE_URL = os.environ.get("AGY_TDAI_EMBED_BRIDGE_URL", "http://172.17.0.1:18082/v1/embeddings")
+_FTS5_RESERVED = frozenset({"AND", "OR", "NOT", "NEAR"})
 
 # BUG-SEC-A1 fix: `PRIVATE KEY`, `Bearer <tok>`, and raw `eyJ...` JWT run BEFORE generic
 # `AUTHORIZATION: <single-tok>` so "Authorization: Bearer <JWT>" scrubs the JWT completely!
@@ -133,14 +140,67 @@ def _get(url: str, timeout: float = 3.0) -> dict[str, Any]:
         return {"status": "unreachable", "error": str(exc)[:200]}
 
 
-def git_context(cwd: str | None = None) -> dict[str, Any]:
-    root = str(cwd or os.getcwd()).strip()
-    if not root or root.startswith(("/proc/", "/sys/", "/dev/")) or root in ("/proc", "/sys", "/dev"):
-        return {"cwd": "", "branch": "", "workspace": "no-workspace", "modified": []}
-    info: dict[str, Any] = {"cwd": root, "branch": "", "workspace": Path(root).name or "no-workspace", "modified": []}
+def _probe_embed_bridge(timeout: float = 3.0) -> dict[str, Any]:
+    """Actively probe the container-facing 768d embedding bridge instead of trusting static /health flags."""
     try:
+        req = urllib.request.Request(
+            EMBED_BRIDGE_URL,
+            data=json.dumps({"model": "nomic-embed", "input": "health-probe"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read().decode("utf-8", errors="replace"))
+        emb = ((body.get("data") or [{}])[0] or {}).get("embedding") or []
+        dims = len(emb) if isinstance(emb, list) else 0
+        return {"ok": dims == 768, "dims": dims, "url": EMBED_BRIDGE_URL}
+    except Exception as exc:
+        return {"ok": False, "dims": 0, "url": EMBED_BRIDGE_URL, "error": str(exc)[:200]}
+
+
+def _load_domain_agents() -> dict[str, str]:
+    if not DOMAIN_CACHE_PATH.is_file():
+        return {}
+    try:
+        raw = json.loads(DOMAIN_CACHE_PATH.read_text(encoding="utf-8"))
+        agents = raw.get("agents") if isinstance(raw, dict) and isinstance(raw.get("agents"), dict) else raw
+        if isinstance(agents, dict):
+            return {str(k): str(v) for k, v in agents.items() if isinstance(v, str) and v.strip()}
+    except Exception as exc:
+        sys.stderr.write(f"[tencentdb_client] _load_domain_agents: {type(exc).__name__}: {exc}\n")
+    return {}
+
+
+def git_context(cwd: str | None = None) -> dict[str, Any]:
+    raw_root = str(cwd).strip() if cwd else os.getcwd()
+    if not raw_root or raw_root.startswith(("/proc/", "/sys/", "/dev/")) or raw_root in ("/proc", "/sys", "/dev"):
+        return {"cwd": "", "branch": "", "workspace": "", "modified": []}
+    try:
+        resolved = Path(raw_root).expanduser().resolve()
+    except OSError:
+        return {"cwd": "", "branch": "", "workspace": "", "modified": []}
+    home = Path.home().resolve()
+    plugin_root = Path(__file__).resolve().parent.parent
+    # Ban $HOME/.git and never misattribute un-passed MCP cwd to the tencentdb-memory plugin itself
+    if resolved == home or (cwd is None and (resolved == plugin_root or plugin_root in resolved.parents)):
+        return {"cwd": "", "branch": "", "workspace": "", "modified": []}
+
+    info: dict[str, Any] = {"cwd": str(resolved), "branch": "", "workspace": resolved.name or "", "modified": []}
+    try:
+        top_r = subprocess.run(
+            ["git", "-C", str(resolved), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if top_r.returncode != 0:
+            return info
+        git_top = Path(top_r.stdout.strip()).resolve()
+        if git_top == home:
+            return info
+        info["workspace"] = git_top.name or info["workspace"]
         r = subprocess.run(
-            ["git", "-C", root, "rev-parse", "--abbrev-ref", "HEAD"],
+            ["git", "-C", str(git_top), "rev-parse", "--abbrev-ref", "HEAD"],
             capture_output=True,
             text=True,
             timeout=2,
@@ -148,16 +208,16 @@ def git_context(cwd: str | None = None) -> dict[str, Any]:
         if r.returncode == 0:
             info["branch"] = r.stdout.strip()
         r2 = subprocess.run(
-            ["git", "-C", root, "status", "--short"],
+            ["git", "-C", str(git_top), "status", "--short"],
             capture_output=True,
             text=True,
             timeout=2,
         )
         if r2.returncode == 0:
-            lines = [ln.strip() for ln in r2.stdout.splitlines() if ln.strip()]
+            lines = [ln.strip() for ln in r2.stdout.splitlines() if ln.strip() and "../" not in ln]
             info["modified"] = lines[:30]
-    except (PermissionError, OSError, Exception):
-        pass
+    except Exception as exc:
+        sys.stderr.write(f"[tencentdb_client] git_context: {type(exc).__name__}: {exc}\n")
     return info
 
 
@@ -166,9 +226,12 @@ def health() -> dict[str, Any]:
     core_h = _get(cfg["core"].rstrip("/") + "/health")
     kn_url = cfg.get("knowledge_url", "http://127.0.0.1:8421").rstrip("/")
     kn_h = _get(kn_url + "/health", timeout=1.5)
+    emb_h = _probe_embed_bridge(timeout=2.5)
     return {
         "core": core_h,
+        "embedding_bridge": emb_h,
         "knowledge": kn_h,
+        "domain_agents_cached": len(_load_domain_agents()),
         "profile": {
             "team_id": cfg.get("team_id"),
             "team_name": cfg.get("team_name"),
@@ -182,11 +245,27 @@ def health() -> dict[str, Any]:
     }
 
 
+def _filter_l2_entries(entries: list[Any], limit: int) -> list[dict[str, Any]]:
+    filtered: list[dict[str, Any]] = []
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        p = str(item.get("path") or "").lstrip("/")
+        if p.startswith(".archive/") or p == ".archive":
+            continue
+        filtered.append(item)
+        if len(filtered) >= limit:
+            break
+    return filtered
+
+
 def recall(
     query: str,
     limit: int = 8,
     layers: Iterable[str] = ("l0", "l1", "l2", "l3"),
     timeout: float = 12.0,
+    domain: str = "",
+    include_domains: bool = True,
 ) -> dict[str, Any]:
     cfg = load_config()
     q = str(query).strip()
@@ -197,39 +276,110 @@ def recall(
     layer_set = {x.lower().strip() for x in layers}
     out: dict[str, Any] = {"query": q, "l0": [], "l1": [], "l2": [], "l3": [], "errors": []}
 
-    if "l0" in layer_set:
-        try:
-            out["l0"] = (
-                _post("/v3/conversation/search", {**base, "query": q, "limit": n}, timeout=timeout)
-                .get("data", {})
-                .get("messages", [])
-            )
-        except TdaiMemoryError as exc:
-            out["errors"].append(str(exc))
+    domain_map = _load_domain_agents()
+    target_agents: list[tuple[str, str]] = []
+    want_dom = domain.strip()
+    if want_dom:
+        if want_dom in domain_map:
+            target_agents.append((want_dom, domain_map[want_dom]))
+        elif want_dom.startswith("agt-"):
+            slug_hit = next((k for k, v in domain_map.items() if v == want_dom), want_dom)
+            target_agents.append((slug_hit, want_dom))
+        else:
+            target_agents.append(("primary", base["agent_id"]))
+    else:
+        target_agents.append(("primary", base["agent_id"]))
+        if include_domains and domain_map:
+            seen_ids = {base["agent_id"]}
+            for slug, aid in sorted(domain_map.items()):
+                if aid and aid not in seen_ids:
+                    seen_ids.add(aid)
+                    target_agents.append((slug, aid))
 
-    if "l1" in layer_set:
+    fan_timeout = min(timeout, 4.0) if len(target_agents) > 1 else timeout
+
+    def _search_one(layer: str, slug: str, aid: str) -> tuple[str, list[dict[str, Any]], str | None]:
+        ident = {**base, "agent_id": aid}
         try:
-            out["l1"] = (
-                _post("/v3/atomic/search", {**base, "query": q, "limit": n}, timeout=timeout)
-                .get("data", {})
-                .get("items", [])
-            )
+            if layer == "l0":
+                rows = (
+                    _post("/v3/conversation/search", {**ident, "query": q, "limit": n}, timeout=fan_timeout)
+                    .get("data", {})
+                    .get("messages", [])
+                )
+            else:
+                rows = (
+                    _post("/v3/atomic/search", {**ident, "query": q, "limit": n}, timeout=fan_timeout)
+                    .get("data", {})
+                    .get("items", [])
+                )
+            tagged: list[dict[str, Any]] = []
+            for row in rows:
+                if isinstance(row, dict):
+                    item = dict(row)
+                    if slug != "primary":
+                        item.setdefault("domain_slug", slug)
+                    tagged.append(item)
+            return layer, tagged, None
         except TdaiMemoryError as exc:
-            out["errors"].append(str(exc))
+            return layer, [], f"{layer}:{slug}:{exc}"
+
+    tasks: list[tuple[str, str, str]] = []
+    for layer in ("l0", "l1"):
+        if layer in layer_set:
+            for slug, aid in target_agents:
+                tasks.append((layer, slug, aid))
+
+    if tasks:
+        if len(tasks) == 1:
+            layer, rows, err = _search_one(*tasks[0])
+            if err:
+                out["errors"].append(err)
+            else:
+                out[layer].extend(rows)
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(tasks))) as pool:
+                futs = [pool.submit(_search_one, lyr, slug, aid) for lyr, slug, aid in tasks]
+                for fut in concurrent.futures.as_completed(futs):
+                    layer, rows, err = fut.result()
+                    if err:
+                        out["errors"].append(err)
+                    else:
+                        out[layer].extend(rows)
+
+        for layer in ("l0", "l1"):
+            if out[layer]:
+                dedup: dict[str, dict[str, Any]] = {}
+                for item in out[layer]:
+                    key = str(item.get("id") or item.get("record_id") or "") or str(item.get("content") or item.get("text") or "")[:160]
+                    prev = dedup.get(key)
+                    cur_sc = float(item.get("score") or 0.0)
+                    prev_sc = float(prev.get("score") or 0.0) if prev else -1.0
+                    if prev is None or cur_sc > prev_sc:
+                        dedup[key] = item
+                ranked = sorted(
+                    dedup.values(),
+                    key=lambda it: (float(it.get("score") or 0.0), _extract_record_ts(it)),
+                    reverse=True,
+                )
+                out[layer] = ranked[:n]
 
     if "l2" in layer_set:
         try:
-            out["l2"] = (
-                _post("/v3/scenario/ls", base, timeout=timeout)
+            l2_ident = {**base, "agent_id": target_agents[0][1]}
+            raw_l2 = (
+                _post("/v3/scenario/ls", l2_ident, timeout=timeout)
                 .get("data", {})
                 .get("entries", [])
             )
+            out["l2"] = _filter_l2_entries(raw_l2, n)
         except TdaiMemoryError as exc:
             out["errors"].append(str(exc))
 
     if "l3" in layer_set:
         try:
-            out["l3"] = [_post("/v3/core/read", base, timeout=timeout).get("data", {})]
+            l3_ident = {**base, "agent_id": target_agents[0][1]}
+            out["l3"] = [_post("/v3/core/read", l3_ident, timeout=timeout).get("data", {})]
         except TdaiMemoryError as exc:
             out["errors"].append(str(exc))
 
@@ -242,14 +392,46 @@ def recall(
     return out
 
 
-def _add_message(content: str, session_id: str | None = None, role: str = "user", timeout: float = 12.0) -> dict[str, Any]:
+CONVERSATION_ADD_MAX_CHARS = 8000  # MemoryCore /v3/conversation/add hard cap is 8192 chars
+
+
+def _bound_conversation_content(content: str, max_chars: int = CONVERSATION_ADD_MAX_CHARS) -> str:
+    """Single-chokepoint guard: enforce <=8000 chars for every /v3/conversation/add message (hard server cap=8192)."""
+    s = str(content or "")
+    if len(s) <= max_chars:
+        return s
+    marker = f"\n\n... [BOUNDED_AT_{max_chars}C_OF_{len(s)}C] ...\n\n"
+    avail = max(64, max_chars - len(marker))
+    head_len = int(avail * 0.58)
+    tail_len = avail - head_len
+    return s[:head_len] + marker + s[-tail_len:]
+
+
+def _add_messages_batch(
+    contents: list[str],
+    session_id: str | None = None,
+    role: str = "user",
+    timeout: float = 12.0,
+) -> dict[str, Any]:
     cfg = load_config()
+    ts = _now()
+    msgs = [
+        {"role": role, "content": _bound_conversation_content(c), "timestamp": ts}
+        for c in contents
+        if str(c or "").strip()
+    ]
+    if not msgs:
+        return {}
     body = {
         **_identity(cfg),
         "session_id": (session_id or "").strip() or cfg.get("default_session_id", "antigravity-shared-workspace"),
-        "messages": [{"role": role, "content": content, "timestamp": _now()}],
+        "messages": msgs,
     }
     return _post("/v3/conversation/add", body, timeout=timeout).get("data", {})
+
+
+def _add_message(content: str, session_id: str | None = None, role: str = "user", timeout: float = 12.0) -> dict[str, Any]:
+    return _add_messages_batch([content], session_id=session_id, role=role, timeout=timeout)
 
 
 def _query_l0_chronological(session_id: str, limit: int = 10, timeout: float = 4.0) -> list[dict[str, Any]]:
@@ -279,8 +461,8 @@ def _rotate_working_shelf(shelf_session_id: str, keep: int = 1, timeout: float =
     if stale_ids:
         try:
             _post("/v3/conversation/delete", {**_identity(cfg), "message_ids": stale_ids}, timeout=timeout)
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[tencentdb_client] _rotate_working_shelf: {type(_exc).__name__}: {_exc}\n")
 
 
 def store_fact(
@@ -291,6 +473,7 @@ def store_fact(
     workspace: str = "",
     session_id: str = "",
     category: str = "",
+    timeout: float = 12.0,
 ) -> dict[str, Any]:
     body_text = str(text).strip()
     if not body_text:
@@ -309,7 +492,7 @@ def store_fact(
     if session_id.strip():
         meta.append(f"session_id: {session_id.strip()}")
     payload = header + "\n" + "\n".join(meta) + "\n\n" + body_text
-    res = _add_message(payload, session_id=session_id)
+    res = _add_message(payload, session_id=session_id, timeout=timeout)
     msg_id = str((res.get("accepted_ids") or [""])[0])
     _record_session_event("fact", payload, ts, workspace.strip(), session_id.strip(), msg_id)
     return res
@@ -353,9 +536,9 @@ def store_checkpoint(
     if open_bugs.strip():
         parts.append(f"OPEN_BUGS:\n{open_bugs.strip()}")
     payload = "\n".join(parts)
-    # Dedicated rolling working-state shelf in TencentDB (overwritten in-place via rotation, NEVER pollutes reference library)
+    # Dedicated rolling working-state shelf in TencentDB (role="assistant" avoids redundant L2 lock contention)
     shelf_sid = f"ws-ck-{session_id.strip()}" if session_id.strip() else "ws-ck-active"
-    res = _add_message(payload, session_id=shelf_sid)
+    res = _add_message(payload, session_id=shelf_sid, role="assistant")
     _rotate_working_shelf(shelf_sid, keep=1)
     msg_id = str((res.get("accepted_ids") or [""])[0])
     _record_session_event("checkpoint", payload, ts, workspace.strip(), session_id.strip(), msg_id)
@@ -401,8 +584,8 @@ def store_pulse(
                         return {"deduplicated": True, "skipped": True}
         finally:
             con.close()
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[tencentdb_client] store_pulse: {type(_exc).__name__}: {_exc}\n")
 
     parts = [
         "[AGY-PULSE]",
@@ -432,25 +615,148 @@ def store_offload(
     step_idx: int = -1,
     timeout: float = 8.0,
 ) -> dict[str, Any]:
+    """Chunked >8KB tool-output offload into TencentDB L0 with every message strictly <=8000 chars (0 HTTP 400)."""
     clean = redact(raw_output)
-    # Keep up to 24k chars per offloaded chunk to stay well within gateway limits
+    total_chars = len(raw_output)
+    # Keep up to 22.8k chars (3 chunks x 7600c) preserving head+tail so every /v3/conversation/add message stays <=8000c
+    max_total = 22_800
     truncated_note = ""
-    if len(clean) > 24000:
-        head = clean[:12000]
-        tail = clean[-10000:]
+    if len(clean) > max_total:
+        head = clean[:12_000]
+        tail = clean[-(max_total - 12_000 - 60) :]
         clean = head + "\n\n... [MIDDLE TRUNCATED IN OFFLOAD] ...\n\n" + tail
-        truncated_note = f" (total_chars={len(raw_output)})"
+        truncated_note = f" (total_chars={total_chars})"
     ts = _now()
-    payload = (
-        f"[AGY-OFFLOAD] ref={ref_id} tool={tool_name} conv={conversation_id} step={step_idx}{truncated_note}\n"
-        f"TIMESTAMP: {ts}\n\n"
-        f"{clean}"
-    )
+    chunk_body_cap = 7_500
+    raw_chunks = [clean[i : i + chunk_body_cap] for i in range(0, len(clean), chunk_body_cap)] or [""]
+    n_parts = len(raw_chunks)
+    messages_payload: list[str] = []
+    for idx, ch in enumerate(raw_chunks, 1):
+        part_tag = f" part={idx}/{n_parts}" if n_parts > 1 else ""
+        hdr = (
+            f"[AGY-OFFLOAD] ref={ref_id}{part_tag} tool={tool_name} conv={conversation_id} step={step_idx}{truncated_note}\n"
+            f"TIMESTAMP: {ts}\n\n"
+        )
+        messages_payload.append(_bound_conversation_content(hdr + ch, CONVERSATION_ADD_MAX_CHARS))
     # Phase M1 Isolation Fix: role="assistant" keeps raw tool offloads L0-searchable without polluting L1/L2/L3.
-    res = _add_message(payload, session_id=f"offload-{conversation_id[:12]}" if conversation_id else None, role="assistant", timeout=timeout)
+    res = _add_messages_batch(
+        messages_payload,
+        session_id=f"offload-{conversation_id[:12]}" if conversation_id else None,
+        role="assistant",
+        timeout=timeout,
+    )
     msg_id = str((res.get("accepted_ids") or [""])[0])
-    _record_session_event("offload", payload[:1600], ts, "", conversation_id.strip(), msg_id)
+    _record_session_event("offload", messages_payload[0][:1600], ts, "", conversation_id.strip(), msg_id)
     return res
+
+
+def offload_get(
+    ref_id_or_query: str,
+    *,
+    session_id: str = "",
+    limit: int = 4,
+    timeout: float = 8.0,
+) -> dict[str, Any]:
+    """Retrieve offloaded tool output: checks `/v2/offload/query-mmd` first, then L0 `[AGY-OFFLOAD]` search."""
+    q = str(ref_id_or_query or "").strip()
+    out: dict[str, Any] = {"query": q, "mmd": [], "l0": [], "errors": []}
+    cand_sid = session_id.strip()
+    if not cand_sid:
+        m = re.match(r"^offload-([a-zA-Z0-9_.-]+?)-s\d+$", q)
+        if m:
+            cand_sid = m.group(1)
+    if cand_sid:
+        try:
+            mmd_resp = _post(
+                "/v2/offload/query-mmd",
+                {"session_id": re.sub(r"[^a-zA-Z0-9_.\-:]", "-", cand_sid)[:480], "limit": max(1, min(limit, 10))},
+                timeout=min(timeout, 4.0),
+            )
+            mmd_data = mmd_resp.get("data")
+            if isinstance(mmd_data, list):
+                out["mmd"] = mmd_data
+            elif isinstance(mmd_data, dict):
+                out["mmd"] = mmd_data.get("items") or mmd_data.get("records") or ([mmd_data] if mmd_data else [])
+        except TdaiMemoryError as exc:
+            out["errors"].append(f"mmd:{exc}")
+
+    search_q = q if "[AGY-OFFLOAD]" in q else f"[AGY-OFFLOAD] {q}"
+    l0_res = recall(search_q, limit=limit, layers=("l0",), timeout=timeout, include_domains=False)
+    out["l0"] = [
+        item for item in (l0_res.get("l0") or [])
+        if str(item.get("content") or "").strip()
+    ]
+    out["errors"].extend(l0_res.get("errors") or [])
+    return out
+
+
+def _post_knowledge(path: str, body: dict[str, Any], timeout: float = 4.0) -> dict[str, Any]:
+    cfg = load_config()
+    kn_base = cfg.get("knowledge_url", "http://127.0.0.1:8421").rstrip("/")
+    req = urllib.request.Request(
+        f"{kn_base}{path}",
+        data=json.dumps(body).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "x-tdai-service-id": cfg.get("service_id", "default"),
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+
+def knowledge_search(query: str, limit: int = 6, timeout: float = 8.0) -> dict[str, Any]:
+    """Unified LLM-Wiki search across local FTS5 `kb_cards`, live `:8421` MemoryKnowledge wikis, and `:8420` L0/L1/L2."""
+    q = str(query or "").strip()
+    if not q:
+        raise TdaiMemoryError("TDAI_QUERY_EMPTY")
+    n = max(1, min(int(limit), 20))
+    cfg = load_config()
+
+    wiki_cards = kb_lookup(q, category="wiki", limit=n)
+    catalog_hits = list(wiki_cards.get("catalog_hits") or [])
+    if len(catalog_hits) < n:
+        all_cards = kb_lookup(q, limit=n)
+        seen_ids = {h["card_id"] for h in catalog_hits}
+        for h in all_cards.get("catalog_hits") or []:
+            if h["card_id"] not in seen_ids:
+                catalog_hits.append(h)
+                seen_ids.add(h["card_id"])
+            if len(catalog_hits) >= n:
+                break
+
+    mk_hits: list[dict[str, Any]] = []
+    mk_errors: list[str] = []
+    try:
+        wlist = _post_knowledge("/v3/wiki/list", {"team_id": cfg["team_id"], "limit": 10}, timeout=min(timeout, 3.0))
+        wikis = ((wlist.get("data") or {}).get("items") or [])
+        for w in wikis[:5]:
+            wid = str(w.get("wiki_id") or "").strip()
+            if not wid or w.get("status") != "ready":
+                continue
+            try:
+                sres = _post_knowledge(
+                    "/v3/wiki/search",
+                    {"wiki_id": wid, "query": q, "limit": min(n, 4)},
+                    timeout=min(timeout, 3.0),
+                )
+                for hit in ((sres.get("data") or {}).get("results") or []):
+                    if isinstance(hit, dict):
+                        mk_hits.append({**hit, "wiki_id": wid, "wiki_name": w.get("name", wid)})
+            except Exception as exc:
+                mk_errors.append(f"wiki:{wid}:{exc}")
+    except Exception as exc:
+        mk_errors.append(f"knowledge_list:{exc}")
+
+    tdai_hits = recall(q, limit=n, layers=("l0", "l1", "l2"), timeout=timeout, include_domains=True)
+    return {
+        "query": q,
+        "catalog_hits": catalog_hits[:n],
+        "memory_knowledge_hits": mk_hits[:n],
+        "memory_knowledge_errors": mk_errors,
+        "tencentdb_hits": tdai_hits,
+    }
 
 
 def knowledge_upsert(title: str, content: str, tags: str = "") -> dict[str, Any]:
@@ -727,8 +1033,8 @@ def _record_session_event(
             con.commit()
         finally:
             con.close()
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[tencentdb_client] _record_session_event: {type(_exc).__name__}: {_exc}\n")
 
 
 def mirror_session_event(
@@ -786,6 +1092,20 @@ def latest_l0_records(
                             (kind, session_id.strip(), max(n * 3, 12)),
                         ).fetchall()
                     )
+                ws_want = workspace.strip()
+                if ws_want and ws_want != "no-workspace" and (not session_id.strip() or prefix != "[AGY-CHECKPOINT]"):
+                    rows.extend(
+                        con.execute(
+                            """
+                            SELECT msg_id, timestamp, workspace, session_id, content
+                            FROM session_events
+                            WHERE kind = ? AND lower(workspace) = lower(?)
+                            ORDER BY timestamp DESC, id DESC
+                            LIMIT ?
+                            """,
+                            (kind, ws_want, max(n * 3, 12)),
+                        ).fetchall()
+                    )
                 if not session_id.strip() or prefix != "[AGY-CHECKPOINT]":
                     rows.extend(
                         con.execute(
@@ -812,8 +1132,8 @@ def latest_l0_records(
                         )
             finally:
                 con.close()
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[tencentdb_client] latest_l0_records: {type(_exc).__name__}: {_exc}\n")
 
     # Chronological shelf queries (never dropped by vector similarity over weeks; fail-safe if :8420 unreachable)
     try:
@@ -829,19 +1149,19 @@ def latest_l0_records(
                 body = str(item.get("content") or "")
                 if body.lstrip().startswith(prefix):
                     merged.append(item)
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[tencentdb_client] latest_l0_records: {type(_exc).__name__}: {_exc}\n")
 
     try:
-        res = recall(prefix, limit=max(30, n * 6), layers=("l0",), timeout=timeout)
+        res = recall(prefix, limit=max(30, n * 6), layers=("l0",), timeout=timeout, include_domains=False)
         for item in res.get("l0") or []:
             if not isinstance(item, dict):
                 continue
             body = str(item.get("content") or "")
             if body.lstrip().startswith(prefix):
                 merged.append(item)
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[tencentdb_client] latest_l0_records: {type(_exc).__name__}: {_exc}\n")
 
     # Deduplicate by msg_id or normalized content head (ignoring metadata header drift), keeping newest
     dedup: dict[str, dict[str, Any]] = {}
@@ -876,17 +1196,27 @@ def latest_l0_records(
 
     # STRICT SESSION ISOLATION FOR CHECKPOINTS:
     # When session_id is supplied for [AGY-CHECKPOINT], NEVER fall back to another session's checkpoint
-    # (prevents EpochSeal / container-testing checkpoints from spilling into a parallel example-project /goal session).
+    # (prevents EpochSeal / container-testing checkpoints from spilling into a parallel sibling /goal session).
     if prefix == "[AGY-CHECKPOINT]" and sid_want:
         own_items = [it for it in all_items if _extract_record_sid(it) == sid_want]
         own_items.sort(key=_extract_record_ts, reverse=True)
         return own_items[:n]
 
-    # Non-checkpoint feeds (e.g. workspace pulse) still rank own session newest-first
+    ws_want = workspace.strip().lower()
+    if ws_want == "no-workspace":
+        ws_want = ""
+
+    # Non-checkpoint feeds (e.g. workspace pulse) rank own session first, then matching workspace, then newest
     def _rank_key(item: dict[str, Any]) -> tuple[int, str]:
         it_sid = _extract_record_sid(item)
+        it_ws = _extract_record_ws(item).lower()
         it_ts = _extract_record_ts(item)
-        tier = 2 if (sid_want and it_sid == sid_want) else 0
+        if sid_want and it_sid == sid_want:
+            tier = 2
+        elif ws_want and it_ws == ws_want:
+            tier = 1
+        else:
+            tier = 0
         return (tier, it_ts)
 
     ranked = sorted(all_items, key=_rank_key, reverse=True)
@@ -966,6 +1296,22 @@ def _extract_query_terms(query: str) -> list[str]:
     return terms[:24]
 
 
+def _build_fts5_or_expr(terms: list[str]) -> str:
+    """Safely quote FTS5 terms (especially reserved operators AND/OR/NOT/NEAR) to prevent SQLite syntax crashes."""
+    parts: list[str] = []
+    for t in terms:
+        clean = t.replace('"', "").strip()
+        if not clean:
+            continue
+        if clean.upper() in _FTS5_RESERVED:
+            parts.append(f'"{clean}"')
+        elif re.fullmatch(r"[A-Za-z0-9]+", clean) and len(clean) >= 4:
+            parts.append(f'"{clean}"*')
+        else:
+            parts.append(f'"{clean}"')
+    return " OR ".join(parts)
+
+
 def kb_lookup(query: str, project: str = "", category: str = "", limit: int = 10) -> dict[str, Any]:
     q = str(query).strip()
     if not q:
@@ -979,15 +1325,8 @@ def kb_lookup(query: str, project: str = "", category: str = "", limit: int = 10
         con = _open_kb_db()
         try:
             # Build OR query across extracted terms so compound multi-project sentences hit EVERY mentioned system
-            if terms:
-                fts_parts: list[str] = []
-                for t in terms:
-                    clean = t.replace('"', "")
-                    if re.fullmatch(r"[A-Za-z0-9]+", clean) and len(clean) >= 4:
-                        fts_parts.append(f"{clean}*")
-                    else:
-                        fts_parts.append(f'"{clean}"')
-                fts_expr = " OR ".join(fts_parts)
+            fts_expr = _build_fts5_or_expr(terms)
+            if fts_expr:
                 sql = (
                     "SELECT c.card_id, c.project, c.category, c.title, c.keywords, c.summary, c.details, c.paths, "
                     "bm25(kb_fts, 0.0, 2.0, 1.5, 4.0, 5.0, 3.0, 1.0, 2.0) AS rank "
@@ -1157,18 +1496,15 @@ def csa_lookup(query: str, domain: str = "", limit: int = 8) -> dict[str, Any]:
     if KB_DB_PATH.exists():
         con = _open_kb_db()
         try:
-            if terms:
-                fts_parts = [
-                    f"{t.replace(chr(34), '')}*" if re.fullmatch(r"[A-Za-z0-9]+", t) and len(t) >= 4 else f'"{t.replace(chr(34), "")}"'
-                    for t in terms
-                ]
+            fts_expr = _build_fts5_or_expr(terms)
+            if fts_expr:
                 sql = (
                     "SELECT c.csa_id, c.name, c.domain, c.when_to_use, c.architecture_shape, "
                     "c.components_and_contracts, c.adaptation_checklist, c.boilerplate_paths, c.au_canon_refs, c.keywords, "
                     "bm25(csa_fts, 0.0, 5.0, 3.0, 5.0, 3.0, 2.5, 2.0, 1.5, 2.0, 2.0) AS rank "
                     "FROM csa_fts JOIN csa_cards c ON c.csa_id = csa_fts.csa_id WHERE csa_fts MATCH ?"
                 )
-                params: list[Any] = [" OR ".join(fts_parts)]
+                params: list[Any] = [fts_expr]
                 if domain.strip():
                     sql += " AND lower(c.domain) LIKE ?"
                     params.append(f"%{domain.strip().lower()}%")

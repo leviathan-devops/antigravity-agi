@@ -50,7 +50,7 @@ class ProjectIndex:
     rebuilt: bool = False
 
 @dataclass(frozen=True)
-class canvas_appFirewallIndex:
+class CanvasAppFirewallIndex:
     project: str
     failure_project: str
     root: Path
@@ -64,7 +64,7 @@ class canvas_appFirewallIndex:
 
 def get_context_graphs_root() -> Path:
     override = os.environ.get("AGY_CONTEXT_GRAPHS_ROOT", "").strip()
-    return Path(override) if override else (Path.home() / "Workspace" / "Workspace" / "CONTEXT_GRAPHS")
+    return Path(override) if override else (Path.home() / "Workspace" / "CONTEXT_GRAPHS")
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
@@ -623,7 +623,7 @@ def load_canvas_app_firewall_index(
     *,
     root: Path | None = None,
     force_rebuild: bool = False,
-) -> canvas_appFirewallIndex:
+) -> CanvasAppFirewallIndex:
     """Load freshness-verified dual-graph CanvasApp index (<1.5ms warm read; fail-closed on corrupt)."""
     if not isinstance(project, str) or not re.match(r"^[a-z0-9][a-z0-9_-]{0,63}$", project):
         raise ScsStoreCorruptError("SCS_INVALID_PROJECT_SLUG", f"Invalid project slug {project!r}", str(project))
@@ -660,7 +660,7 @@ def load_canvas_app_firewall_index(
         _atomic_write_json(idx_path, idx_data)
         rebuilt = True
 
-    return canvas_appFirewallIndex(
+    return CanvasAppFirewallIndex(
         project=project,
         failure_project=fail_slug,
         root=cg_root,

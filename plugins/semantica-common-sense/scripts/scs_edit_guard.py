@@ -294,13 +294,42 @@ def _build_virtual_edits(tool_name: str, tool_input: dict[str, Any], cwd: str = 
 
     if tool_name == "edit_file":
         raw_p = _pick_path("Path", "path", "TargetFile", "file_path", "target_file", "AbsolutePath")
-        target = str(tool_input.get("Target") if tool_input.get("Target") is not None else tool_input.get("target", ""))
-        repl = str(tool_input.get("Replacement") if tool_input.get("Replacement") is not None else tool_input.get("replacement", ""))
         if not raw_p:
             return []
         path_str = _resolve_path(raw_p)
         disk = _read_disk(path_str)
-        if target not in disk:
+        raw_hunks = tool_input.get("Edits") if tool_input.get("Edits") is not None else tool_input.get("edits")
+        if isinstance(raw_hunks, str):
+            try:
+                raw_hunks = json.loads(raw_hunks)
+            except Exception as _exc:
+                import sys
+                sys.stderr.write(f"[scs_edit_guard] edit_file Edits JSON decode failed: {type(_exc).__name__}: {_exc}\n")
+                edits.append(VirtualEdit(path_str, disk, disk, frozenset(), "", 0, patch_mismatch=True))
+                return edits
+        if isinstance(raw_hunks, list) and raw_hunks:
+            virt = disk
+            mismatch = False
+            applied_any = False
+            for h in raw_hunks:
+                if not isinstance(h, dict):
+                    continue
+                tgt = str(h.get("Target") if h.get("Target") is not None else h.get("target", ""))
+                rep = str(h.get("Replacement") if h.get("Replacement") is not None else h.get("replacement", ""))
+                if not tgt or tgt not in virt:
+                    mismatch = True
+                    continue
+                virt = virt.replace(tgt, rep)
+                applied_any = True
+            if mismatch and not applied_any:
+                edits.append(VirtualEdit(path_str, disk, disk, frozenset(), "", 0, patch_mismatch=True))
+                return edits
+            touched, hunk, cnt = _compute_diff_meta(disk, virt, path_str)
+            edits.append(VirtualEdit(path_str, disk, virt, touched, hunk, cnt))
+            return edits
+        target = str(tool_input.get("Target") if tool_input.get("Target") is not None else tool_input.get("target", ""))
+        repl = str(tool_input.get("Replacement") if tool_input.get("Replacement") is not None else tool_input.get("replacement", ""))
+        if not target or target not in disk:
             edits.append(VirtualEdit(path_str, disk, disk, frozenset(), "", 0, patch_mismatch=True))
             return edits
         virt = disk.replace(target, repl)
@@ -473,8 +502,8 @@ def evaluate_pre_edit(
                     import scs_example_app_firewall
                     if scs_example_app_firewall.is_example_app_domain_active("", [ve.file_path]):
                         ve_proj = scs_store.get_active_session_project() or "example-app"
-                except ImportError:
-                    pass
+                except ImportError as _exc:
+                    sys.stderr.write(f"[scs_edit_guard] {type(_exc).__name__}: {_exc}\n")
         if not ve_proj:
             continue
         if ve_proj not in group_map:

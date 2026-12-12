@@ -121,7 +121,7 @@
       "corpus_file": "h7_stop_audit.jsonl",
       "corpus_sha256": "ed5c3cb2015f0365"
     },
-    "H8B_canvas_app_BYPASS": {
+    "H8B_CANVAS_APP_BYPASS": {
       "actThreshold": 0.62,
       "flagThreshold": 0.45,
       "armed": true,
@@ -149,7 +149,7 @@
       "corpus_file": "h8b_canvas_app_bypass.jsonl",
       "corpus_sha256": "8232ac8445990a10"
     },
-    "H8B_canvas_app_ISOLATION": {
+    "H8B_CANVAS_APP_ISOLATION": {
       "actThreshold": 0.55,
       "flagThreshold": 0.45,
       "armed": true,
@@ -177,7 +177,7 @@
       "corpus_file": "h8b_canvas_app_isolation.jsonl",
       "corpus_sha256": "92e411f91a3e777c"
     },
-    "H9B_canvas_app_ZOOM_SIZING": {
+    "H9B_CANVAS_APP_ZOOM_SIZING": {
       "actThreshold": 0.62,
       "flagThreshold": 0.45,
       "armed": true,
@@ -205,7 +205,7 @@
       "corpus_file": "h9b_canvas_app_zoom_sizing.jsonl",
       "corpus_sha256": "22fcf618294d75e0"
     },
-    "H10B_canvas_app_STOP_PROOF": {
+    "H10B_CANVAS_APP_STOP_PROOF": {
       "actThreshold": 0.62,
       "flagThreshold": 0.45,
       "armed": true,
@@ -317,7 +317,7 @@
       "corpus_file": "h11b_example_app_metric_surface.jsonl",
       "corpus_sha256": "8f7d3544cfc4831d"
     },
-    "H12B_example_app_STOP": {
+    "H12B_EXAMPLE_APP_STOP": {
       "actThreshold": 0.62,
       "flagThreshold": 0.45,
       "armed": true,

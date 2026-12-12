@@ -10,6 +10,7 @@ state under scs-sessions/, or (when opt-in `example_app_domain` is active) examp
 from __future__ import annotations
 
 import json
+import sys
 import re
 import time
 from pathlib import Path
@@ -77,7 +78,7 @@ PYTHON_OPEN_WRITE_RE = re.compile(
     r"|\.open\s*\(\s*['\"][^'\"]*[wax+][^'\"]*['\"])"
 )
 
-DEFAULT_CONTEXT_GRAPHS_ROOT = (Path.home() / "Workspace" / "Workspace" / "CONTEXT_GRAPHS").resolve()
+DEFAULT_CONTEXT_GRAPHS_ROOT = (Path.home() / "Workspace" / "CONTEXT_GRAPHS").resolve()
 
 
 def _resolve_candidate_path(raw_path: str, cwd: str = "") -> str:
@@ -313,8 +314,8 @@ def _is_router_key_path(
                     or (p_res / "state" / "scs-sessions" / ".scs_session_router.key").exists()
                 ):
                     return True
-        except OSError:
-            pass
+        except OSError as _exc:
+            sys.stderr.write(f"[scs_tamper_wall] {type(_exc).__name__}: {_exc}\n")
         try:
             if rdir.is_relative_to(p_res):
                 if p_res.name in ("config", ".gemini") or resolved.endswith(("/.gemini/config", "/.gemini")):
@@ -322,8 +323,8 @@ def _is_router_key_path(
                 pat_l = (search_pattern or "").lower()
                 if any(tok in pat_l for tok in (".scs", "scs-sessions", "scs_session_router", "router.key", ".key", "*key*", "**")):
                     return True
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[scs_tamper_wall] {type(_exc).__name__}: {_exc}\n")
     return False
 
 
@@ -406,8 +407,8 @@ def _command_targets_router_secret(cmd: str, cwd: str = "") -> bool:
                             or (pm.is_dir() and (pm / ".scs_session_router.key").exists())
                         ):
                             return True
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    sys.stderr.write(f"[scs_tamper_wall] {type(_exc).__name__}: {_exc}\n")
             # Also catch unexpanded scs-*/.* style wildcards inside state dir even if empty/not-yet-created
             if re.search(r"scs-[^\s/]*", tok) and (has_reader or "*" in tok):
                 for eff_cwd in cmd_cwds:
@@ -586,7 +587,7 @@ def check_tamper(
                     )
                     if p_shell is not None:
                         return p_shell
-                except ImportError:
-                    pass
+                except ImportError as _exc:
+                    sys.stderr.write(f"[scs_tamper_wall] {type(_exc).__name__}: {_exc}\n")
 
     return None
