@@ -233,7 +233,7 @@
       "corpus_file": "h10b_canvas_app_stop_proof.jsonl",
       "corpus_sha256": "6352749137ee51bb"
     },
-    "H11B_example_app_PHYSICS": {
+    "H11B_EXAMPLE_APP_PHYSICS": {
       "actThreshold": 0.64,
       "flagThreshold": 0.46,
       "armed": true,
@@ -261,7 +261,7 @@
       "corpus_file": "h11b_example_app_physics_poison.jsonl",
       "corpus_sha256": "3d09bd672a96942e"
     },
-    "H11B_example_app_ARCH": {
+    "H11B_EXAMPLE_APP_ARCH": {
       "actThreshold": 0.68,
       "flagThreshold": 0.5,
       "armed": true,
@@ -289,7 +289,7 @@
       "corpus_file": "h11b_example_app_arch_boundary.jsonl",
       "corpus_sha256": "8d3e0180dbf60436"
     },
-    "H11B_example_app_METRIC": {
+    "H11B_EXAMPLE_APP_METRIC": {
       "actThreshold": 0.66,
       "flagThreshold": 0.48,
       "armed": true,

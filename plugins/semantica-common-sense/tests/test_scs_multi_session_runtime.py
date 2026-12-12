@@ -379,7 +379,7 @@ def test_ms_05_per_session_dial_and_tool_guard_isolation(tmp_path: Path, monkeyp
     # Session FULL -> denies REACH_MM
     r_full = scs_cli.dispatch_hook("pre-tool-use", {**reach_payload, "conversationId": sid_full}, registry_path=reg_p)
     assert r_full["decision"] == "deny"
-    assert "SCS_canvas_app_OFFWINDOW_REACH_BLOCKED" in r_full["reason"]
+    assert "SCS_CANVAS_APP_OFFWINDOW_REACH_BLOCKED" in r_full["reason"]
 
     # Session OFF -> bypasses immediately with zero impact on Session FULL
     r_off = scs_cli.dispatch_hook("pre-tool-use", {**reach_payload, "conversationId": sid_off}, registry_path=reg_p)

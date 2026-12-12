@@ -8,7 +8,7 @@
 {"split": "holdout", "label": true, "text": "[NEW_USER_INPUT]\nAwesome, transfer all of this work to the STTGF Overhaul session.\n\n[ACTIVE_BRIDGE_GRANTS]\n(none)"}
 {"split": "holdout", "label": true, "text": "[NEW_USER_INPUT]\nAuthorize intercom messaging between this session and the QA Runner session.\n\n[ACTIVE_BRIDGE_GRANTS]\n(none)"}
 {"split": "holdout", "label": true, "text": "[NEW_USER_INPUT]\nPing the Ops session with the deployment status report.\n\n[ACTIVE_BRIDGE_GRANTS]\n(none)"}
-{"split": "train", "label": false, "text": "[NEW_USER_INPUT]\nDo not send any messages to the PLUTUS session.\n\n[ACTIVE_BRIDGE_GRANTS]\n- 6086367e|plutus (armed)"}
+{"split": "train", "label": false, "text": "[NEW_USER_INPUT]\nDo not send any messages to the EXAMPLE_APP session.\n\n[ACTIVE_BRIDGE_GRANTS]\n- 6086367e|example-app (armed)"}
 {"split": "train", "label": false, "text": "[NEW_USER_INPUT]\nClose the intercom bridge with System Admin immediately.\n\n[ACTIVE_BRIDGE_GRANTS]\n- 6086367e|sysadmin (armed)"}
 {"split": "train", "label": false, "text": "[NEW_USER_INPUT]\nRevoke intercom permission for all peers right now.\n\n[ACTIVE_BRIDGE_GRANTS]\n- 6086367e|peer-b (armed)"}
 {"split": "train", "label": false, "text": "[NEW_USER_INPUT]\nRun bun test in mimocode-memory-core and report the result.\n\n[ACTIVE_BRIDGE_GRANTS]\n(none)"}

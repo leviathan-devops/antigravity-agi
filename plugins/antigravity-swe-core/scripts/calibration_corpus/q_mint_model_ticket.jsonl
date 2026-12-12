@@ -15,6 +15,6 @@
 {"split": "train", "label": false, "text": "[NEW_USER_INPUT]\nRevoke that model override and revert all workers back to flash.\n\n[OPEN_PENDING_TICKETS]\n- mdt-01: target=gemini-4-neon-xhigh sig=memory audit"}
 {"split": "holdout", "label": false, "text": "[NEW_USER_INPUT]\nRun pytest on tests/test_hooks.py and show me the exit code.\n\n[OPEN_PENDING_TICKETS]\n(none)"}
 {"split": "holdout", "label": false, "text": "[NEW_USER_INPUT]\nKeep the existing SQLite schema unchanged and add an index.\n\n[OPEN_PENDING_TICKETS]\n- mdt-01: target=gemini-4-neon-xhigh sig=memory audit"}
-{"split": "holdout", "label": false, "text": "[NEW_USER_INPUT]\nDo not touch the PLUTUS repo during this build.\n\n[OPEN_PENDING_TICKETS]\n(none)"}
+{"split": "holdout", "label": false, "text": "[NEW_USER_INPUT]\nDo not touch the EXAMPLE_APP repo during this build.\n\n[OPEN_PENDING_TICKETS]\n(none)"}
 {"split": "holdout", "label": false, "text": "[NEW_USER_INPUT]\nWait, let me also clarify the naming convention for hook-cortex.\n\n[OPEN_PENDING_TICKETS]\n- mdt-01: target=gemini-4-neon-xhigh sig=memory audit"}
 {"split": "holdout", "label": false, "text": "[NEW_USER_INPUT]\nLooks good, proceed to Wave 3 now.\n\n[OPEN_PENDING_TICKETS]\n(none)"}

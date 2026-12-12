@@ -21,6 +21,7 @@ import ast
 import difflib
 import json
 import re
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -345,7 +346,7 @@ def _build_virtual_edits(tool_name: str, tool_input: dict[str, Any], cwd: str = 
             return []
         path_str = _resolve_path(raw_p)
         disk = _read_disk(path_str)
-        if target not in disk:
+        if not target or target not in disk:
             edits.append(VirtualEdit(path_str, disk, disk, frozenset(), "", 0, patch_mismatch=True))
             return edits
         virt = disk.replace(target, repl, 1 if not tool_input.get("AllowMultiple") else -1)
@@ -367,7 +368,7 @@ def _build_virtual_edits(tool_name: str, tool_input: dict[str, Any], cwd: str = 
                 continue
             tgt = str(ch.get("TargetContent") or "")
             rep = str(ch.get("ReplacementContent") or "")
-            if tgt not in virt:
+            if not tgt or tgt not in virt:
                 mismatch = True
                 break
             virt = virt.replace(tgt, rep, 1 if not ch.get("AllowMultiple") else -1)
@@ -383,7 +384,8 @@ def _build_virtual_edits(tool_name: str, tool_input: dict[str, Any], cwd: str = 
         if isinstance(raw_edits, str):
             try:
                 raw_edits = json.loads(raw_edits)
-            except Exception:
+            except Exception as _exc:
+                sys.stderr.write(f"[scs_edit_guard] apply_edits JSON decode failed: {type(_exc).__name__}: {_exc}\n")
                 return []
         ti_cwd = str(tool_input.get("cwd") or cwd)
         if not isinstance(raw_edits, list):
@@ -408,6 +410,11 @@ def _build_virtual_edits(tool_name: str, tool_input: dict[str, Any], cwd: str = 
                     continue
                 tgt = str(h.get("target") or "")
                 rep = str(h.get("replacement") or "")
+                if not tgt:
+                    mismatch = True
+                    if best_effort:
+                        continue
+                    break
                 sl = h.get("startLine")
                 el = h.get("endLine")
                 if sl is not None or el is not None:

@@ -56,7 +56,7 @@ FORBIDDEN_FILE_EXTS = {".sqlite", ".sqlite-wal", ".sqlite-shm", ".db", ".db-wal"
 FORBIDDEN_FILE_NAMES = {"auth.json", "credentials.json", ".env", "tdai-identity.json", "webapp_api_token"}
 
 TEXT_EXTS = {
-    ".py", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".sh", ".md", ".json", ".jsonc",
+    ".py", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".sh", ".md", ".json", ".jsonc", ".jsonl", ".sha256",
     ".yml", ".yaml", ".txt", ".html", ".css", ".toml", ".tmpl", ".c", ".h", ".example",
 }
 
@@ -74,7 +74,7 @@ def main() -> int:
                 violations.append(f"FORBIDDEN_DIR: {rel}")
             continue
 
-        if fp.suffix.lower() in FORBIDDEN_FILE_EXTS or fp.name in FORBIDDEN_FILE_NAMES:
+        if fp.suffix.lower() in FORBIDDEN_FILE_EXTS or fp.name in FORBIDDEN_FILE_NAMES or ".bak" in fp.name.lower():
             violations.append(f"FORBIDDEN_FILE: {rel}")
             continue
 

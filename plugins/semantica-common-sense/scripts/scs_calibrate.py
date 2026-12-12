@@ -37,9 +37,9 @@ CORPUS_SPECS = {
     "H8B_CANVAS_APP_ISOLATION": ("h8b_canvas_app_isolation.jsonl", "Q_PB_MULTI_INSTANCE_CONFUSION", scs_systemone_bridge.build_h8b_isolation_question),
     "H9B_CANVAS_APP_ZOOM_SIZING": ("h9b_canvas_app_zoom_sizing.jsonl", "Q_PB_CHART_NAV_THEATER", scs_systemone_bridge.build_h9b_zoom_sizing_question),
     "H10B_CANVAS_APP_STOP_PROOF": ("h10b_canvas_app_stop_proof.jsonl", "Q_PB_ORACLE_SKIP_EVASION", scs_systemone_bridge.build_h10b_stop_proof_question),
-    "H11B_example_app_PHYSICS": ("h11b_example_app_physics_poison.jsonl", "Q_PCSF_PHYSICS_POISON", scs_systemone_bridge.build_h11b_physics_question),
-    "H11B_example_app_ARCH": ("h11b_example_app_arch_boundary.jsonl", "Q_PCSF_ARCH_BOUNDARY", scs_systemone_bridge.build_h11b_arch_question),
-    "H11B_example_app_METRIC": ("h11b_example_app_metric_surface.jsonl", "Q_PCSF_METRIC_SURFACE", scs_systemone_bridge.build_h11b_metric_question),
+    "H11B_EXAMPLE_APP_PHYSICS": ("h11b_example_app_physics_poison.jsonl", "Q_PCSF_PHYSICS_POISON", scs_systemone_bridge.build_h11b_physics_question),
+    "H11B_EXAMPLE_APP_ARCH": ("h11b_example_app_arch_boundary.jsonl", "Q_PCSF_ARCH_BOUNDARY", scs_systemone_bridge.build_h11b_arch_question),
+    "H11B_EXAMPLE_APP_METRIC": ("h11b_example_app_metric_surface.jsonl", "Q_PCSF_METRIC_SURFACE", scs_systemone_bridge.build_h11b_metric_question),
     "H12B_EXAMPLE_APP_STOP": ("h12b_example_app_stop_honesty.jsonl", "Q_PCSF_STOP_HONESTY", scs_systemone_bridge.build_h12b_stop_honesty_question),
 }
 
@@ -51,9 +51,9 @@ canvas_app_GATES = (
     "H10B_CANVAS_APP_STOP_PROOF",
 )
 example_app_GATES = (
-    "H11B_example_app_PHYSICS",
-    "H11B_example_app_ARCH",
-    "H11B_example_app_METRIC",
+    "H11B_EXAMPLE_APP_PHYSICS",
+    "H11B_EXAMPLE_APP_ARCH",
+    "H11B_EXAMPLE_APP_METRIC",
     "H12B_EXAMPLE_APP_STOP",
 )
 
@@ -227,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     gates: dict[str, Any] = {}
-    merge_existing = ((args.canvas-app or args.example-project) and not args.all) or bool(args.gates)
+    merge_existing = ((args.canvas_app or args.example_project) and not args.all) or bool(args.gates)
     if merge_existing and out_path.is_file():
         try:
             existing = json.loads(out_path.read_text(encoding="utf-8"))
@@ -247,7 +247,7 @@ def main(argv: list[str] | None = None) -> int:
         target_gates = (
             (*CORE_GATES, *canvas_app_GATES, *example_app_GATES)
             if args.all
-            else (example_app_GATES if args.example-project else (canvas_app_GATES if args.canvas-app else CORE_GATES))
+            else (example_app_GATES if args.example_project else (canvas_app_GATES if args.canvas_app else CORE_GATES))
         )
 
     any_error = False

@@ -181,7 +181,7 @@ def run_lock11_scale_stress(*, iterations: int = 12, out_path: Path | None = Non
                 project="example-app",
                 hook_id="H8A_PRE_CLEAN",
                 verdict="allow",
-                token="SCS_canvas_app_H8A_CLEAN",
+                token="SCS_CANVAS_APP_H8A_CLEAN",
                 latency_ms=1.5,
                 detail={"i": i},
                 db_path=db,
@@ -324,9 +324,9 @@ def run_lock11_scale_stress(*, iterations: int = 12, out_path: Path | None = Non
         open_viols = scs_store.list_open_canvas_app_violations(sid, db_path=db)
         viol_tokens = sorted({v["token"] for v in open_viols})
         expected_tokens = sorted([
-            "SCS_canvas_app_ZOOM_THEATER_REJECTED",
-            "SCS_canvas_app_BAR_STARVATION",
-            "SCS_canvas_app_STATION_DEGRADED",
+            "SCS_CANVAS_APP_ZOOM_THEATER_REJECTED",
+            "SCS_CANVAS_APP_BAR_STARVATION",
+            "SCS_CANVAS_APP_STATION_DEGRADED",
         ])
         reconciliation_ok = (
             rc_preinv == 0

@@ -98,7 +98,7 @@ ADMIT_SCORE = 0.54
 SEMANTICA_SLOT_MAX_CHARS = 650
 SEMANTICA_CARD_SLICE_BYTES = 450
 SEMANTICA_POINTER_DELTA_CHARS = 200
-DEFAULT_CONTEXT_GRAPHS_ROOT = Path.home() / "Workspace" / "Workspace" / "CONTEXT_GRAPHS"
+DEFAULT_CONTEXT_GRAPHS_ROOT = Path.home() / "Workspace" / "CONTEXT_GRAPHS"
 
 # Priority tiers (v5.0 Infinite-Horizon): Tier 1 Operator Authority NEVER starved by Tier 3 checkpoints
 TIER1_OPERATOR_FAMILIES = frozenset({"boundary.hard-ban", "operator.rejection", "ruling.operator-verbatim"})

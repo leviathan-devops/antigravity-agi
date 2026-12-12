@@ -41,8 +41,10 @@ COMPACTION_STEP_TYPES = frozenset({
 _SUBAGENT_PROMPT_MARKERS = (
     "<system-reminder>\nyou are now operating in",
     "you are now operating in checkpoint-writer",
+    "you are an independent,",
     "you are an independent, zero-context",
     "you are a zero-context",
+    "zero-context",
     "extraction required: the following files exceed their token",
     "phase c1",
     "phase c2",

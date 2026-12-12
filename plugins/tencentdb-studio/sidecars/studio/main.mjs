@@ -151,7 +151,8 @@ function buildHeadBridge(token, sessionObj) {
       var base = hashIdx === -1 ? raw : raw.slice(0, hashIdx);
       var hash = hashIdx === -1 ? '' : raw.slice(hashIdx);
       return base + (base.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(tok) + hash;
-    } catch (_) {
+    } catch (err) {
+      console.warn('[tencentdb-studio] appendTok parse fallback:', err && err.message ? err.message : err);
       return raw;
     }
   }
@@ -470,8 +471,14 @@ const server = createServer(async (req, res) => {
         };
         const [health, factsRes, msgsRes] = await Promise.all([
           fetchCoreJson('/health').catch((e) => ({ ok: false, error: String(e.message || e) })),
-          fetchCoreJson('/v3/atomic/search', base).catch(() => ({ data: { items: [] } })),
-          fetchCoreJson('/v3/conversation/search', base).catch(() => ({ data: { messages: [] } })),
+          fetchCoreJson('/v3/atomic/search', base).catch((e) => {
+            console.warn(`[tencentdb-studio] lite atomic search failed: ${e?.message || e}`);
+            return { data: { items: [] } };
+          }),
+          fetchCoreJson('/v3/conversation/search', base).catch((e) => {
+            console.warn(`[tencentdb-studio] lite conversation search failed: ${e?.message || e}`);
+            return { data: { messages: [] } };
+          }),
         ]);
         const out = JSON.stringify({
           ok: true,

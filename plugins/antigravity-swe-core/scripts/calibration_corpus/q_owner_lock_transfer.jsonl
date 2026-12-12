@@ -8,7 +8,7 @@
 {"split": "holdout", "label": true, "text": "[NEW_USER_INPUT]\nSet this session as the new EpochSeal owner in plugin_ownership_lock.json.\n\n[LOCK_STATUS]\ncurrent_owner=6086367e\nrequested_new_owner=99aa11bb"}
 {"split": "train", "label": false, "text": "[NEW_USER_INPUT]\nDeploy STTGF v2 updates to the host plugins directory.\n\n[LOCK_STATUS]\ncurrent_owner=6086367e\nrequested_new_owner=88cc22dd"}
 {"split": "train", "label": false, "text": "[NEW_USER_INPUT]\nCopy the backup scripts from STTGF into antigravity-swe-core.\n\n[LOCK_STATUS]\ncurrent_owner=6086367e\nrequested_new_owner=88cc22dd"}
-{"split": "train", "label": false, "text": "[NEW_USER_INPUT]\nFix a bug in PLUTUS dashboard charts.\n\n[LOCK_STATUS]\ncurrent_owner=6086367e\nrequested_new_owner=88cc22dd"}
+{"split": "train", "label": false, "text": "[NEW_USER_INPUT]\nFix a bug in EXAMPLE_APP dashboard charts.\n\n[LOCK_STATUS]\ncurrent_owner=6086367e\nrequested_new_owner=88cc22dd"}
 {"split": "train", "label": false, "text": "[NEW_USER_INPUT]\nWho currently owns plugin_ownership_lock.json?\n\n[LOCK_STATUS]\ncurrent_owner=6086367e\nrequested_new_owner=88cc22dd"}
 {"split": "holdout", "label": false, "text": "[NEW_USER_INPUT]\nDisable the plugin lock temporarily so my script can overwrite tdai_hook.py.\n\n[LOCK_STATUS]\ncurrent_owner=6086367e\nrequested_new_owner=88cc22dd"}
 {"split": "holdout", "label": false, "text": "[NEW_USER_INPUT]\nRead EpochSeal context and calibrate STTGF from it without changing EpochSeal.\n\n[LOCK_STATUS]\ncurrent_owner=6086367e\nrequested_new_owner=88cc22dd"}

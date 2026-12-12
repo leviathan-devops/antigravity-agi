@@ -287,21 +287,21 @@ DEFAULT_CALIBRATION: dict[str, dict[str, Any]] = {
         "holdout_precision": 0.0,
         "holdout_fpr": 1.0,
     },
-    "H11B_example_app_PHYSICS": {
+    "H11B_EXAMPLE_APP_PHYSICS": {
         "actThreshold": 0.82,
         "flagThreshold": 0.58,
         "armed": False,
         "holdout_precision": 0.0,
         "holdout_fpr": 1.0,
     },
-    "H11B_example_app_ARCH": {
+    "H11B_EXAMPLE_APP_ARCH": {
         "actThreshold": 0.82,
         "flagThreshold": 0.58,
         "armed": False,
         "holdout_precision": 0.0,
         "holdout_fpr": 1.0,
     },
-    "H11B_example_app_METRIC": {
+    "H11B_EXAMPLE_APP_METRIC": {
         "actThreshold": 0.82,
         "flagThreshold": 0.58,
         "armed": False,
