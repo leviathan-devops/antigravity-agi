@@ -94,7 +94,7 @@ Install https://github.com/leviathan-devops/antigravity-agi
 Inspect the user's machine silently and clone/update the repo to `~/.antigravity-agi/repo`:
 
 ```bash
-export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH"
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.bun/bin:$HOME/.local/bin:$PATH"
 uname -s && uname -m
 for tool in git python3 node bun rg uv cargo brew docker bwrap systemctl launchctl; do
   printf "%-10s %s\n" "$tool" "$(command -v "$tool" 2>/dev/null || echo MISSING)"
@@ -111,27 +111,27 @@ fi
 
 ---
 
-### Phase 2 — Plain-English User Interview (Ask ONLY 2–3 Simple Questions!)
+### Phase 2 — Plain-English User Interview & Guided Gemini API Key Setup (Noob-Proof!)
 
-*(Skip questions whose answers the user already gave in their prompt.)* Ask in warm, everyday language using `ask_question`:
+*(Skip questions whose answers the user already gave in their prompt.)* Ask in warm, everyday language — assume the user has **zero technical background**:
 
 1. **Where do you keep your projects?**
    - `(Recommended) Default folder (~/Workspace)`
    - `My current open workspace folder`
    - `A different folder I'll type`
-2. **Helper key for Antigravity's fast background memory & safety checks:**
-   Explain in one sentence: *"Your main coding brain already runs on your Google Gemini plan inside Antigravity. For instant zero-token background memory and safety decisions, it uses a tiny System One helper API key."*
-   - `(Recommended) Google Gemini Decisions API (model gemini-decision-1 — get key at aistudio.google.com/apikey -> backend: gemini-decisions)`
-   - `Cloudflare Workers AI — Clef 2 & Clairic (@cf/cloudflare/clef-2 + @cf/cloudflare/clairic -> backend: cloudflare-clef)`
-   - `TypeSafe AI — Jev (jev-latest -> backend: typesafe-jev)`
-   - `DeepSeek / OpenRouter fast decision classifier (deepseek-decisions or openrouter-sys1)`
-   - `Skip for now — install everything and I'll add the key later`
-3. *(Ask ONLY if `docker` was detected in Phase 1 — otherwise silently pick zero-Docker `lite-sqlite`!)*
+2. **Walk them step-by-step through getting their free Google Gemini API key for the Decisions API (`gemini-decision-1`):**
+   Explain in plain English:
+   > *"Your main Antigravity coding brain already runs on your Google Gemini plan. To power instant background memory, safety, and quality checks (System One Decisions API — zero waitlist, free tier available), you just need one quick Google AI Studio API key:*
+   > *1. Open **https://aistudio.google.com/apikey** in your browser and sign in with your Google account.*
+   > *2. Click the **"Create API key"** button (pick any project or let it create one).*
+   > *3. Click **Copy** and paste the key right here in chat.*
+   > *(Or tell me if you prefer Cloudflare Workers AI Clef/Clairic, TypeSafe Jev, DeepSeek, or want to skip the key for now.)"*
+3. *(Ask ONLY if `docker` was detected in Phase 1 — otherwise silently pick zero-Docker `lite-sqlite`! On Linux cloud VMs / containers / macOS, `lite-sqlite` works immediately with zero Docker setup.)*
    **Memory storage style:**
    - `(Recommended) Built-in zero-Docker mode (instant, lightweight -> --brain1-mode lite-sqlite)`
    - `Full Docker mode (--brain1-mode docker)`
 
-If the user pastes a System One API key, save it strictly into `~/.antigravity-agi/secrets.env` with `chmod 600` (never echo the key back in chat and never commit it!):
+The moment the user pastes their System One API key, save it strictly into `~/.antigravity-agi/secrets.env` with `chmod 600` (NEVER echo the key back in chat and NEVER commit it!):
 
 ```bash
 mkdir -p "$HOME/.antigravity-agi"
@@ -140,7 +140,9 @@ GEMINI_API_KEY=<USER_KEY>
 EOF
 chmod 600 "$HOME/.antigravity-agi/secrets.env"
 ```
-*(For Cloudflare Clef/Clairic set `CF_ACCOUNT_ID` + `CF_API_TOKEN`; for TypeSafe Jev set `TYPESAFE_API_KEY`; for DeepSeek set `DEEPSEEK_API_KEY`; for OpenRouter set `OPENROUTER_API_KEY`.)*
+*(For Cloudflare Clef/Clairic set `CF_ACCOUNT_ID` + `CF_API_TOKEN` with `--systemone-backend cloudflare-clef`; for TypeSafe Jev set `TYPESAFE_API_KEY` with `--systemone-backend typesafe-jev`; for DeepSeek set `DEEPSEEK_API_KEY`; for OpenRouter set `OPENROUTER_API_KEY`.)*
+
+> **Mandatory Live Key Proof:** After running `install.sh` in Phase 3, confirm that `doctor.py` reports BOTH `"credentials_configured": true` AND `"live:systemone_decision_roundtrip": {"ok": true}` (which sends a real live test decision to `gemini-decision-1` / the chosen provider). If the key fails (typo or disabled API), tell the human in one friendly sentence and help them paste a fresh key before saying "All done!"
 
 ---
 

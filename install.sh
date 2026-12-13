@@ -2,6 +2,7 @@
 # Antigravity AGI v1.1.0 — Cross-Platform Idempotent Installer (macOS / Linux / WSL2)
 # 100% Native Google Gemini Antigravity Stack · System One Decision Kernels Only · Zero Claude · Empty Shell DBs
 set -euo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.bun/bin:$HOME/.local/bin:$PATH"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OS_NAME="$(uname -s)"
@@ -437,6 +438,7 @@ if [[ "$OS_NAME" == "Darwin" ]]; then
   </array>
   <key>EnvironmentVariables</key><dict>
     <key>AGY_AGI_HOME</key><string>${AGI_HOME}</string>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:${HOME}/.bun/bin:${HOME}/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>

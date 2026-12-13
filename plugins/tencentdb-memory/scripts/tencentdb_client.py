@@ -30,7 +30,7 @@ KB_DB_PATH = Path(
 DOMAIN_CACHE_PATH = Path(
     os.environ.get("AGY_TDAI_DOMAIN_CACHE", "~/.gemini/config/state/tdai-domain-agents.json")
 ).expanduser()
-EMBED_BRIDGE_URL = os.environ.get("AGY_TDAI_EMBED_BRIDGE_URL", "http://172.17.0.1:18082/v1/embeddings")
+EMBED_BRIDGE_URL = os.environ.get("AGY_TDAI_EMBED_BRIDGE_URL", "http://127.0.0.1:18082/v1/embeddings")
 _FTS5_RESERVED = frozenset({"AND", "OR", "NOT", "NEAR"})
 
 # BUG-SEC-A1 fix: `PRIVATE KEY`, `Bearer <tok>`, and raw `eyJ...` JWT run BEFORE generic
