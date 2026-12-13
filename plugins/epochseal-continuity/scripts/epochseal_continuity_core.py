@@ -15,6 +15,7 @@ Antigravity Desktop's 512K window (or CLI's 950K window):
   5. Mid-epoch standing-pin refresh (F-14 fix) without breaking KV prompt cache.
 """
 from __future__ import annotations
+import sys
 
 import fcntl
 import hashlib
@@ -40,7 +41,7 @@ DEFAULT_EPOCHSEAL_CONFIG: dict[str, Any] = {
     "schema": "epochseal.config.v1",
     "curatorModel": "gemini-4-hydrogen",
     "curatorEffort": "high",
-    "curatorTimeoutSec": 35,
+    "curatorTimeoutSec": 120,
     "curatorBatchMax": 24,
     "curatorChunkSize": 6,
     "curatorMaxChunksPerPass": 3,
@@ -68,8 +69,8 @@ def load_epochseal_config(config_path: Path | None = None) -> dict[str, Any]:
                 for k in DEFAULT_EPOCHSEAL_CONFIG:
                     if k in raw and raw[k] is not None:
                         cfg[k] = raw[k]
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[epochseal_continuity_core] load_epochseal_config: {type(_exc).__name__}: {_exc}\n")
     return cfg
 
 
@@ -98,7 +99,7 @@ ADMIT_SCORE = 0.54
 SEMANTICA_SLOT_MAX_CHARS = 650
 SEMANTICA_CARD_SLICE_BYTES = 450
 SEMANTICA_POINTER_DELTA_CHARS = 200
-DEFAULT_CONTEXT_GRAPHS_ROOT = Path.home() / "Workspace" / "CONTEXT_GRAPHS"
+DEFAULT_CONTEXT_GRAPHS_ROOT = Path(os.environ.get("AGY_CONTEXT_GRAPHS_ROOT", str(Path(os.environ.get("AGY_DATA_ROOT", str(Path.home() / ".antigravity-agi/data"))) / "context-graphs"))).expanduser()
 
 # Priority tiers (v5.0 Infinite-Horizon): Tier 1 Operator Authority NEVER starved by Tier 3 checkpoints
 TIER1_OPERATOR_FAMILIES = frozenset({"boundary.hard-ban", "operator.rejection", "ruling.operator-verbatim"})
@@ -111,8 +112,15 @@ _TECH_ANCHOR_RE = re.compile(
     r"(?:/[a-zA-Z0-9._-]+|:[0-9]{4}\b|\.[a-z]{2,4}\b|\b(?:skill|hook|plugin|graph|wiki|sqlite|mcp|subagent|swarm|"
     r"compaction|checkpoint|threshold|context|window|token|desktop|cli|video|blueprint|kernel|thread|memory|"
     r"tencentdb|arsumbris|ripwire|graphify|lasme|mpse|jev|paragon|jesl|bend|aether|950k|512k|85%|90%|95%|"
-    r"baseline|split-screen|daemon|setsid|iframe|sidecar|wrapper|upstream|canvas-app|example-project|shadow|headless|"
-    r"live|render|chart|backtest|indicator|goal|wave|oracle|spec|proof|gate)\b)",
+    r"baseline|split-screen|daemon|setsid|iframe|sidecar|wrapper|upstream|shadow|headless|"
+    r"live|render|chart|backtest|indicator|goal|wave|oracle|spec|proof|gate|"
+    r"git|lock|codebase|grading|grader|script|pips?|e[1-4]|holdout|blind|measurement|test|testing|targets?|"
+    r"anti[- ]patterns?|commit|branch|worktree|repo|deploy|systemd|docker|watchdog|reboot|outage|self[- ]heal(?:ing)?|"
+    r"benchmark|metric|score|setups?|trades?|offload|transaction)\b)",
+    re.I,
+)
+_ALLCAPS_IMPERATIVE_RE = re.compile(
+    r"\b(?:lock|never|forbid|forbade|ban|banned|fix|stop|must|only|harden|persist|self[- ]heal(?:ing)?|deploy|freeze|verify)\b",
     re.I,
 )
 _PURE_VENT_RE = re.compile(
@@ -127,11 +135,11 @@ _LEADING_QUESTION_RE = re.compile(
     re.I,
 )
 _EXPLICIT_AGENT_BAN_RE = re.compile(
-    r"\b(?:do\s+not|don't|never|must\s+not|forbidden|hard[- ]block|banned|stop\s+doing)\s+"
+    r"\b(?:do\s+not|don't|never|must\s+not|forbidden|explicitly\s+forbade|forbade|forbid(?:s)?|hard[- ]block|banned|stop\s+(?:doing|using|drifting))\s+"
     r"(?:test|run|use|edit|write|touch|kill|switch|claim|mock|fake|simulate|substitute|deploy|modify|"
     r"build|render|create|copy|bypass|skip|invent|pollute|clobber|overwrite|commit|block|push|delete|"
     r"remove|drop|truncate|leak|expose|disable|weaken|hardcode|break|change|wipe|reset|revert|force|"
-    r"ignore|allow|permit|interrupt|hijack|bundle|wire|any)\b",
+    r"ignore|allow|permit|interrupt|hijack|bundle|wire|this|that|any)\b",
     re.I,
 )
 # Operator rejection / reopen detector (Fix 1.2 + D-H4): supersedes stale victory decision.checkpoint rows
@@ -180,16 +188,20 @@ FAMILIES: tuple[SignalFamily, ...] = (
         suggestive=(
             re.compile(
                 r"\b(?:never\s+(?:again|touch|weaken|copy|use|run|edit|claim|skip|bypass|test|build|modify|write|kill|switch|invent|substitute|pollute|clobber|render|promote|overwrite|commit|block|push|delete|remove|drop|truncate|leak|expose|disable|hardcode|break|change|wipe|reset|revert|force|ignore|allow|permit|interrupt|hijack|bundle|wire)|"
-                r"do\s+not\s+(?:test|copy|touch|kill|claim|stop|switch|use|run|edit|write|mock|fake|simulate|bypass|skip|commit|block|push|delete|remove|drop|truncate|leak|expose|disable|weaken|modify|render|build|randomly|overwrite|interrupt|hijack|bundle|wire)|"
-                r"don't\s+(?:test|copy|touch|kill|claim|forget|use|run|edit|write|mock|fake|simulate|bypass|skip|commit|block|push|delete|remove|drop|truncate|leak|expose|disable|weaken|modify|render|build|interrupt|hijack|bundle|wire)|"
-                r"explicitly\s+forbidden|explicitly\s+not\s+allowed|strictly\s+forbidden|forbidden\s+to|hard[- ]block|must\s+not|banned)\b",
+                r"do\s+not\s+(?:test|copy|touch|kill|claim|stop|switch|use|run|edit|write|mock|fake|simulate|bypass|skip|commit|block|push|delete|remove|drop|truncate|leak|expose|disable|weaken|modify|render|build|randomly|overwrite|interrupt|hijack|bundle|wire|message)|"
+                r"don't\s+(?:test|copy|touch|kill|claim|forget|use|run|edit|write|mock|fake|simulate|bypass|skip|commit|block|push|delete|remove|drop|truncate|leak|expose|disable|weaken|modify|render|build|interrupt|hijack|bundle|wire|message)|"
+                r"dont\s+(?:test|copy|touch|kill|claim|use|run|edit|write|message|modify|bypass|skip)|"
+                r"explicitly\s+(?:forbidden|forbade|not\s+allowed)|forbade\s+this|forbade|forbid(?:s|ding)?|"
+                r"strictly\s+forbidden|forbidden\s+(?:to|testing|anti[- ]patterns?|script|method)|"
+                r"stop\s+(?:using|drifting|running|calling|touching)|git\s+lock|hard[- ]block|must\s+not|banned)\b",
                 re.I,
             ),
             re.compile(
-                r"\b(?:read[- ]only|immutable|frozen|non[- ]negotiable|standing\s+boundar|shadow\s+environment|live[- ]only|zero\s+\w+\s+until|explicitly\s+forbidden|forbidden)\b",
+                r"\b(?:read[- ]only|immutable|frozen|non[- ]negotiable|standing\s+boundar|shadow\s+environment|live[- ]only|"
+                r"zero\s+\w+\s+until|explicitly\s+(?:forbidden|forbade)|forbidden|anti[- ]patterns?|lock\s+the\s+\w+\s+codebase)\b",
                 re.I,
             ),
-            re.compile(r"\b(?:baseline\s+standard|no\s+compaction|permanently\s+banned|never\s+again)\b", re.I),
+            re.compile(r"\b(?:baseline\s+standard|no\s+compaction|permanently\s+banned|never\s+again|drifting\s+from\s+(?:explicit\s+)?targets?)\b", re.I),
         ),
         opposed=(
             re.compile(r"\b(?:maybe|perhaps|hypothetical|just\s+wondering|what\s+if|for\s+example|50/50)\b", re.I),
@@ -217,8 +229,12 @@ FAMILIES: tuple[SignalFamily, ...] = (
         base=0.78,
         suggestive=(
             re.compile(r"\b(?:new\s+baseline|final\s+baseline|from\s+now\s+on|every\s+session|500\s+to\s+1,?000|long[- ]horizon)\b", re.I),
-            re.compile(r"\b(?:globally\s+for\s+all\s+models|buffer\s+for|first\s+principles|isolated\s+context)\b", re.I),
-            re.compile(r"\b(?:explicitly\s+said|update\s+the\s+skills?|default\s+and\s+easily\s+replicable)\b", re.I),
+            re.compile(r"\b(?:globally\s+for\s+all\s+models|buffer\s+for|first\s+principles|isolated\s+context|self[- ]healing|persist\s+across\s+(?:device\s+)?reboots?)\b", re.I),
+            re.compile(
+                r"\b(?:explicitly\s+said|i\s+said\s+\d+\+?\s+times|only\s+(?:test|measurement|metric|grader|grading)(?:/\w+)?\s+that\s+counts|"
+                r"partial\s+credit\s+at|explicit\s+targets?|frozen\s+(?:golden\s+)?commit|update\s+the\s+skills?|default\s+and\s+easily\s+replicable)\b",
+                re.I,
+            ),
         ),
         opposed=(
             re.compile(r"\b(?:looks\s+good|thanks|nice|ok\s+cool)\b", re.I),
@@ -478,8 +494,8 @@ def _run_write_tx(db_path: Path | None, fn: Callable[[sqlite3.Connection], _T]) 
         except sqlite3.OperationalError as exc:
             try:
                 con.execute("ROLLBACK")
-            except Exception:
-                pass
+            except Exception as _exc:
+                sys.stderr.write(f"[epochseal_continuity_core] _run_write_tx: {type(_exc).__name__}: {_exc}\n")
             low = str(exc).lower()
             if ("locked" in low or "busy" in low) and attempt < 5:
                 last_exc = exc
@@ -489,8 +505,8 @@ def _run_write_tx(db_path: Path | None, fn: Callable[[sqlite3.Connection], _T]) 
         except Exception:
             try:
                 con.execute("ROLLBACK")
-            except Exception:
-                pass
+            except Exception as _exc:
+                sys.stderr.write(f"[epochseal_continuity_core] _run_write_tx: {type(_exc).__name__}: {_exc}\n")
             raise
         finally:
             con.close()
@@ -538,11 +554,13 @@ def classify_span(text: str) -> dict[str, Any] | None:
         return None
     if _PURE_VENT_RE.search(cleaned):
         return None
-    alpha = [ch for ch in cleaned if ch.isalpha()]
-    if alpha and (sum(1 for ch in alpha if ch.isupper()) / len(alpha)) > 0.65:
-        return None
     if not _TECH_ANCHOR_RE.search(cleaned):
         return None
+    alpha = [ch for ch in cleaned if ch.isalpha()]
+    if alpha and (sum(1 for ch in alpha if ch.isupper()) / len(alpha)) > 0.65:
+        # ES-BUG-01: Never drop ALL-CAPS technical imperatives ("GIT LOCK THE E1 CODEBASE", "ALL SYSTEMS NEED TO BE SELF HEALING")
+        if not _ALLCAPS_IMPERATIVE_RE.search(cleaned):
+            return None
 
     pure_q = _is_pure_interrogative(cleaned)
     best: dict[str, Any] | None = None
@@ -804,7 +822,12 @@ def _run_bounded_pin_gc_in_tx(
         after_dedup.append(r)
     after_dedup = [r for r in after_dedup if r is not None]
 
-    # 4. Auto-archive stale decision.checkpoint, demand.open-queue, AND ancient operator.rejection (>8 epochs old, D-H4)
+    # 4. Auto-archive stale decision.checkpoint, demand.open-queue, ancient operator.rejection (>8 epochs),
+    # AND ancient Tier-1 zombie pins (>14 epochs old) when newer Tier-1 authority exists (ES-BUG-01)
+    recent_t1_cnt = sum(
+        1 for r in after_dedup
+        if r[1] in TIER1_OPERATOR_FAMILIES and (int(epoch_num) - int(r[6])) <= 8
+    )
     fam_seen_cnt: dict[str, int] = {}
     after_ttl: list[tuple[str, str, str, float, int, int, int]] = []
     for r in after_dedup:
@@ -830,6 +853,18 @@ def _run_bounded_pin_gc_in_tx(
                 con.execute(
                     "UPDATE active_pins SET superseded_by = ?, updated_at = ? WHERE session_id = ? AND span_sha = ?",
                     (f"epoch-pin-ttl:ep{epoch_num}", now, session_id, span_sha),
+                )
+                archived_stale += 1
+                continue
+        elif fam in ("boundary.hard-ban", "ruling.operator-verbatim"):
+            # ES-BUG-01: Retire ancient (>14 epochs old) zombie bans/rulings once >=3 newer Tier-1 pins exist
+            # (or >16 epochs old beyond top 4 in family), preserving TTL=inf for quiet sessions with few pins.
+            stale_zombie = (epoch_num >= 16 and ep_seen <= epoch_num - 14 and recent_t1_cnt >= 3)
+            over_old_cap = (epoch_num >= 20 and ep_seen <= epoch_num - 16 and cnt > 4)
+            if stale_zombie or over_old_cap:
+                con.execute(
+                    "UPDATE active_pins SET superseded_by = ?, updated_at = ? WHERE session_id = ? AND span_sha = ?",
+                    (f"epoch-pin-zombie-gc:ep{epoch_num}", now, session_id, span_sha),
                 )
                 archived_stale += 1
                 continue
@@ -907,14 +942,16 @@ def _has_unverified_goal_closure_contract(session_id: str) -> bool:
         con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.5)
         try:
             row = con.execute(
-                "SELECT phase, status FROM goal_contracts WHERE conv_id = ? AND status = 'OPEN' ORDER BY updated_at DESC LIMIT 1",
+                "SELECT phase, status FROM goal_contracts WHERE status = 'OPEN' "
+                "AND session_ids_json LIKE '%' || ? || '%' ORDER BY updated_at DESC LIMIT 1",
                 (session_id,),
             ).fetchone()
             if row and str(row[0] or "") != "PHASE_Z2_LIVE_VERIFIED":
                 return True
         finally:
             con.close()
-    except Exception:
+    except sqlite3.Error as exc:
+        sys.stderr.write(f"[epochseal] GOAL_CLOSURE_DB_ERROR: {exc}\n")
         return False
     return False
 
@@ -959,7 +996,8 @@ def capture_active_goal_from_transcript(
                     continue
                 try:
                     obj = json.loads(line)
-                except Exception:
+                except Exception as _exc:
+                    sys.stderr.write(f"[epochseal_continuity_core] capture_active_goal_from_transcript: {type(_exc).__name__}: {_exc}\n")
                     continue
                 typ = obj.get("type")
                 step = int(obj.get("step_index") if obj.get("step_index") is not None else idx)
@@ -1022,7 +1060,8 @@ def capture_active_goal_from_transcript(
                             closed_after_goal = True
                             closed_step = step
                             post_close_user_turns = 0
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_continuity_core] capture_active_goal_from_transcript: {type(_exc).__name__}: {_exc}\n")
         return None
 
     if latest_goal_step < 0 or not latest_goal_text:
@@ -1306,8 +1345,8 @@ def backfill_session_pins(
     # Fix 2.1: Always capture/refresh active_goals from full untruncated transcript
     try:
         capture_active_goal_from_transcript(session_id, tp, db_path=db_path)
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_continuity_core] backfill_session_pins: {type(_exc).__name__}: {_exc}\n")
 
     by_step: dict[int, str] = {}
     step_order: list[int] = []
@@ -1318,7 +1357,8 @@ def backfill_session_pins(
                     continue
                 try:
                     obj = json.loads(line)
-                except Exception:
+                except Exception as _exc:
+                    sys.stderr.write(f"[epochseal_continuity_core] backfill_session_pins: {type(_exc).__name__}: {_exc}\n")
                     continue
                 if obj.get("type") != "USER_INPUT":
                     continue
@@ -1790,6 +1830,11 @@ def list_open_pins(
             """,
             (session_id, pclass, fetch_lim),
         ).fetchall()
+        led_row = con.execute(
+            "SELECT MAX(epoch_num) FROM epoch_ledger WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+        max_ledger_ep = int(led_row[0] or 0) if led_row and led_row[0] is not None else 0
     finally:
         con.close()
 
@@ -1815,12 +1860,24 @@ def list_open_pins(
         return items[:lim]
 
     # Partition into strict priority tiers.
-    # BUG-05 Fix: Give current/recent-epoch Tier-1 constraints a recency boost (+0.04) so active-epoch
-    # constraints surface ahead of 300-step-old rejections while preserving score ordering within same epoch.
+    # ES-BUG-01 Fix: Recency buckets relative to current session epoch (`ACTIVE <=4`, `WARM 5..12`, `LEGACY >12`)
+    # prevent ancient 2-hit zombie bans from permanently starving fresh operator bans/rulings on 50+-epoch sessions,
+    # while preserving same-bucket score ordering and the +0.04 active-epoch boost.
     max_t1_ep = max((int(x["last_seen_epoch"]) for x in items if x["family"] in TIER1_OPERATOR_FAMILIES), default=0)
+    cur_ep = max(max_t1_ep, max_ledger_ep)
+
+    def _t1_bucket(x: dict[str, Any]) -> int:
+        age = max(0, cur_ep - int(x["last_seen_epoch"]))
+        if age <= 4:
+            return 2  # ACTIVE
+        if age <= 12:
+            return 1  # WARM
+        return 0  # LEGACY
+
     t1 = sorted(
         [x for x in items if x["family"] in TIER1_OPERATOR_FAMILIES],
         key=lambda x: (
+            _t1_bucket(x),
             round(float(x["score"]) + (0.04 if int(x["last_seen_epoch"]) >= max(0, max_t1_ep - 1) else 0.0), 4),
             x["last_seen_epoch"],
             x["step_index"],
@@ -1893,8 +1950,8 @@ def render_working_surface_block(
                         (session_id, dk),
                     )
                 con.commit()
-            except Exception:
-                pass
+            except Exception as _exc:
+                sys.stderr.write(f"[epochseal_continuity_core] render_working_surface_block: {type(_exc).__name__}: {_exc}\n")
         cmds = con.execute(
             "SELECT summary FROM working_surface WHERE session_id=? AND kind='cmd' ORDER BY updated_at DESC LIMIT 3",
             (session_id,),
@@ -2017,7 +2074,8 @@ def _parse_iso_age_sec(iso_ts: str) -> float | None:
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         return max(0.0, (datetime.now(timezone.utc) - dt).total_seconds())
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_continuity_core] _parse_iso_age_sec: {type(_exc).__name__}: {_exc}\n")
         return None
 
 
@@ -2080,8 +2138,8 @@ def resolve_fork_lineage_sessions(
                 # .../<brain>/<conv_id>/.system_generated/logs/transcript.jsonl -> parent^3 is <brain>
                 if tp.parent.name == "logs" and tp.parent.parent.name == ".system_generated":
                     roots.append(tp.parent.parent.parent.parent)
-            except Exception:
-                pass
+            except Exception as _exc:
+                sys.stderr.write(f"[epochseal_continuity_core] resolve_fork_lineage_sessions: {type(_exc).__name__}: {_exc}\n")
         roots.append(Path.home() / ".gemini" / "antigravity" / "brain")
         roots.append(Path.home() / ".gemini" / "antigravity-cli" / "brain")
         roots.append(Path.home() / ".gemini" / "antigravity-ide" / "brain")
@@ -2104,8 +2162,8 @@ def resolve_fork_lineage_sessions(
                                 mobj.get("parent_conversation_id") or mobj.get("fork_parent_id") or ""
                             ).strip()
                             break
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        sys.stderr.write(f"[epochseal_continuity_core] resolve_fork_lineage_sessions: {type(_exc).__name__}: {_exc}\n")
             if parent_id:
                 break
         if not parent_id or parent_id in seen or any(c in parent_id for c in ("/", "\\", "..")):
@@ -2173,6 +2231,9 @@ def _resolve_semantica_project(
     return ("", "")
 
 
+_SEMANTICA_PROJ_CACHE: dict[tuple[str, int, int, int, int], tuple[dict[str, Any] | None, str]] = {}
+
+
 def _load_semantica_project_data(
     project: str,
     graphs_root: Path | str | None = None,
@@ -2184,12 +2245,31 @@ def _load_semantica_project_data(
     idx_path = pdir / "_invariants_index.json"
     lc_path = pdir / "lifecycle_state.json"
 
-    lc_exists = lc_path.is_file()
-    lc_mtime_ms = int(lc_path.stat().st_mtime * 1000) if lc_exists else 0
+    lc_stat = lc_path.stat() if lc_path.is_file() else None
+    idx_stat = idx_path.stat() if idx_path.is_file() else None
+    cache_key = (
+        str(pdir),
+        lc_stat.st_mtime_ns if lc_stat else 0,
+        lc_stat.st_size if lc_stat else 0,
+        idx_stat.st_mtime_ns if idx_stat else 0,
+        idx_stat.st_size if idx_stat else 0,
+    )
+    cached = _SEMANTICA_PROJ_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    def _memo(res: tuple[dict[str, Any] | None, str]) -> tuple[dict[str, Any] | None, str]:
+        if len(_SEMANTICA_PROJ_CACHE) > 64:
+            _SEMANTICA_PROJ_CACHE.clear()
+        _SEMANTICA_PROJ_CACHE[cache_key] = res
+        return res
+
+    lc_exists = lc_stat is not None
+    lc_mtime_ms = int(lc_stat.st_mtime * 1000) if lc_stat else 0
 
     idx_obj: dict[str, Any] | None = None
     idx_corrupt = False
-    if idx_path.is_file():
+    if idx_stat is not None:
         try:
             raw_idx = json.loads(idx_path.read_text(encoding="utf-8"))
             if isinstance(raw_idx, dict):
@@ -2204,10 +2284,10 @@ def _load_semantica_project_data(
         and (not lc_exists or int(idx_obj.get("lifecycle_mtime_ms") or 0) >= (lc_mtime_ms - 5))
     )
 
-    # Ultra-fast path (<2ms on 522-decision example-app): fresh index with 0 open provisionals
+    # Ultra-fast path (<2ms on 500+ decision graphs): fresh index with 0 open provisionals
     if idx_fresh and idx_obj is not None and int(idx_obj.get("provisional_total") or 0) == 0:
         invs = idx_obj.get("mechanical_invariants")
-        return (
+        return _memo((
             {
                 "project": project,
                 "lifecycle_mtime_ms": int(idx_obj.get("lifecycle_mtime_ms") or lc_mtime_ms),
@@ -2220,14 +2300,14 @@ def _load_semantica_project_data(
                 "provisionals": [],
             },
             "",
-        )
+        ))
 
     if not lc_exists:
         if idx_corrupt:
             return (None, f"ES_SEMANTICA_STORE_CORRUPT:{idx_path}")
         if idx_obj is not None:
             invs = idx_obj.get("mechanical_invariants")
-            return (
+            return _memo((
                 {
                     "project": project,
                     "lifecycle_mtime_ms": int(idx_obj.get("lifecycle_mtime_ms") or 0),
@@ -2240,7 +2320,7 @@ def _load_semantica_project_data(
                     "provisionals": [],
                 },
                 "",
-            )
+            ))
         return (None, "")
 
     try:
@@ -2297,7 +2377,7 @@ def _load_semantica_project_data(
         if (idx_fresh and idx_obj is not None and isinstance(idx_obj.get("mechanical_invariants"), list))
         else synthesized_invs
     )
-    return (
+    return _memo((
         {
             "project": project,
             "lifecycle_mtime_ms": lc_mtime_ms,
@@ -2306,7 +2386,7 @@ def _load_semantica_project_data(
             "provisionals": provisionals,
         },
         "",
-    )
+    ))
 
 
 def _rank_semantica_invariants(
@@ -2546,8 +2626,8 @@ def audit_epoch_survival(
                         degraded_reasons.append(
                             f"AUDIT:SEMANTICA_PROVISIONAL_MISSED({semantica_provisional_missed}:{','.join(missed_prov[:4])})"
                         )
-            except Exception:
-                pass
+            except Exception as _exc:
+                sys.stderr.write(f"[epochseal_continuity_core] audit_epoch_survival: {type(_exc).__name__}: {_exc}\n")
         if "ES_SEMANTICA_STORE_CORRUPT" in wakeup_bundle or "ES_SEMANTICA_REGISTRY_CORRUPT" in wakeup_bundle:
             degraded_reasons.append("AUDIT:SEMANTICA_STORE_CORRUPT")
 
@@ -2705,24 +2785,71 @@ def _persist_survival_audit(
     _run_write_tx(db_path, _op)
 
 
+BEHAVIORAL_RECALL_DEGRADED_THRESHOLD = 0.55
+
+
 def update_behavioral_recall_audit(
     session_id: str,
     epoch_num: int,
     behavioral_recall_p: float,
     db_path: Path | None = None,
 ) -> bool:
-    """Update Turn-1 post-wakeup independent :8090 behavioral recall score on epoch_survival_audits."""
+    """Update Turn-1 post-wakeup independent :8090 behavioral recall score on epoch_survival_audits.
+
+    ES-BUG-08: When 0.0 <= behavioral_recall_p < 0.55, flip audit status to DEGRADED, record
+    AUDIT:LOW_BEHAVIORAL_RECALL(p=...) in missing_sections_json, and floor structural_loss_pct >= 15.0
+    so low behavioral recall can NEVER hide behind a false-green status='OK'.
+    """
     if not session_id:
         return False
+    p_val = round(float(behavioral_recall_p), 4)
 
     def _op(con: sqlite3.Connection) -> bool:
+        row = con.execute(
+            """
+            SELECT missing_sections_json, structural_loss_pct, status
+            FROM epoch_survival_audits
+            WHERE session_id = ? AND epoch_num = ?
+            """,
+            (session_id, int(epoch_num)),
+        ).fetchone()
+        if not row:
+            return False
+        try:
+            issues = json.loads(row[0] or "[]")
+            if not isinstance(issues, list):
+                issues = []
+        except Exception:
+            issues = []
+        issues = [str(it) for it in issues if not str(it).startswith("AUDIT:LOW_BEHAVIORAL_RECALL")]
+        loss_pct = float(row[1] or 0.0)
+        status = str(row[2] or "OK")
+        if 0.0 <= p_val < BEHAVIORAL_RECALL_DEGRADED_THRESHOLD:
+            issues.append(f"AUDIT:LOW_BEHAVIORAL_RECALL(p={p_val:.3f})")
+            loss_pct = max(loss_pct, 15.0)
+            # C1-V624-02: Never downgrade a higher-severity INTEGRITY_CORRUPTED audit to DEGRADED
+            if status != "INTEGRITY_CORRUPTED":
+                status = "DEGRADED"
+            con.execute(
+                "UPDATE epoch_ledger SET loss_pct = MAX(loss_pct, ?) WHERE session_id = ? AND epoch_num = ?",
+                (loss_pct, session_id, int(epoch_num)),
+            )
         cur = con.execute(
             """
             UPDATE epoch_survival_audits
-            SET behavioral_recall_p = ?, audited_at = ?
+            SET behavioral_recall_p = ?, missing_sections_json = ?, structural_loss_pct = ?,
+                status = ?, audited_at = ?
             WHERE session_id = ? AND epoch_num = ?
             """,
-            (round(float(behavioral_recall_p), 4), _now_iso(), session_id, int(epoch_num)),
+            (
+                p_val,
+                json.dumps(issues, ensure_ascii=False),
+                loss_pct,
+                status,
+                _now_iso(),
+                session_id,
+                int(epoch_num),
+            ),
         )
         return cur.rowcount > 0
 
@@ -2743,19 +2870,19 @@ class SectionSlot:
 
 
 SECTION_SLOTS: tuple[SectionSlot, ...] = (
-    SectionSlot("identity",        "0) IDENTITY",               1100, True),
-    SectionSlot("active_goal",     "0b) ACTIVE GOAL",            950, True),
+    SectionSlot("identity",        "0) IDENTITY",               1000, True),
+    SectionSlot("active_goal",     "0b) ACTIVE GOAL",            700, True),
     SectionSlot("verbatim",        "1) VERBATIM",               4550, True),
-    SectionSlot("pins",            "1b) STANDING",              1550, True),
-    SectionSlot("surface",         "1c) WORKING SURFACE",        450, False),
-    SectionSlot("hot_l1",          "1d) HOT-L1-WINDOW",          600, False),
+    SectionSlot("pins",            "1b) STANDING",              1800, True),
+    SectionSlot("surface",         "1c) WORKING SURFACE",        240, False),
+    SectionSlot("hot_l1",          "1d) HOT-L1-WINDOW",          240, False),
     SectionSlot("semantica",       "1e) BRAIN-4 SWAP CACHE",     650, False),
-    SectionSlot("checkpoint",      "2) LATEST CHECKPOINT",      1350, True),
-    SectionSlot("mimocode_bundle", "2b) MIMOCODE MEMORY BUNDLE", 1600, False),
-    SectionSlot("l1_facts",        "3) ACTIVE TASK L1",          550, False),
-    SectionSlot("threads",         "4) LATEST THREADS",          350, False),
-    SectionSlot("live_state",      "5) LIVE STATE",              550, True),
-)  # sum = 13,300 chars (+ header/separators <= 13,600 chars HARD CAP, ZERO Section 5 tail clipping!)
+    SectionSlot("checkpoint",      "2) LATEST CHECKPOINT",       400, True),
+    SectionSlot("mimocode_bundle", "2b) MIMOCODE MEMORY BUNDLE", 9500, True),
+    SectionSlot("l1_facts",        "3) ACTIVE TASK L1",          240, False),
+    SectionSlot("threads",         "4) LATEST THREADS",          220, False),
+    SectionSlot("live_state",      "5) LIVE STATE",              350, True),
+)  # Demand-based allocator: core anchors keep full Pins/Verbatim (0% loss), MiMo-Code gets remaining up to 9,500 B!
 
 
 def allocate_proportional_wakeup_bundle(
@@ -2763,31 +2890,52 @@ def allocate_proportional_wakeup_bundle(
     sections: dict[str, str],
     total_cap: int = 13600,
 ) -> str:
-    """Hard disjoint per-section slot allocator guaranteeing Section 5 (LIVE STATE) and every
-    required section NEVER get tail-clipped by a naive [:N] slice."""
+    """Hard disjoint per-section slot allocator guaranteeing Section 5 (LIVE STATE), Tier-1 pins,
+    verbatim head/tail, and full 9,500 B MiMo-Code bundle NEVER get starved by theoretical max sums."""
     hdr = (header or "").strip()[:140]
     out_parts: list[str] = [hdr] if hdr else []
-    # Compute unused budget from absent optional slots to give slightly more room while preserving hard cap
     present_slots = [s for s in SECTION_SLOTS if (sections.get(s.key) or "").strip()]
     sep_cost = 2 * len(present_slots)
     avail = max(1200, total_cap - len(hdr) - sep_cost)
-    req_slots = [s for s in present_slots if s.required]
+    core_req = [s for s in present_slots if s.required and s.key != "mimocode_bundle"]
+    mimo_slot = next((s for s in present_slots if s.key == "mimocode_bundle"), None)
     opt_slots = [s for s in present_slots if not s.required]
 
-    # Reserve required slots first (scaled proportionally only if required sum ever exceeds avail)
-    req_sum = sum(s.max_chars for s in req_slots) or 1
-    req_scale = min(1.0, (avail * 0.72) / req_sum) if req_sum > avail else 1.0
+    # 1. Allocate core required anchors by ACTUAL demand (never shrink pins/verbatim for unused theoretical max!)
     allocated: dict[str, int] = {}
-    used = 0
-    for s in req_slots:
-        b = max(180, int(s.max_chars * req_scale))
-        allocated[s.key] = b
-        used += min(b, len(sections[s.key].strip()))
+    core_demands = {s.key: min(s.max_chars, len(sections[s.key].strip())) for s in core_req}
+    core_demand_sum = sum(core_demands.values())
+    # When mimocode_bundle is present and huge (>4KB), reserve at least 8,800 B for it when total_cap permits
+    mimo_demand = min(mimo_slot.max_chars, len(sections[mimo_slot.key].strip())) if mimo_slot else 0
+    core_budget = avail
+    if mimo_slot is not None and mimo_demand > 0 and core_demand_sum + mimo_demand > avail:
+        mimo_target = min(mimo_demand, max(8600, avail - 4200)) if avail >= 11500 else min(mimo_demand, int(avail * 0.65))
+        core_budget = max(2200, avail - mimo_target)
 
+    if core_demand_sum <= core_budget:
+        for s in core_req:
+            allocated[s.key] = s.max_chars
+        used = core_demand_sum
+    else:
+        scale = core_budget / max(1, core_demand_sum)
+        used = 0
+        for s in core_req:
+            b = max(180, int(core_demands[s.key] * scale))
+            allocated[s.key] = b
+            used += min(b, len(sections[s.key].strip()))
+
+    # 2. Give mimocode_bundle up to its full 9,500 B cap from remaining space
+    if mimo_slot is not None:
+        mimo_cap = min(mimo_slot.max_chars, max(300, avail - used))
+        allocated[mimo_slot.key] = mimo_cap
+        used += min(mimo_cap, len(sections[mimo_slot.key].strip()))
+
+    # 3. Distribute remaining headroom across optional slots
     rem = max(0, avail - used)
-    opt_sum = sum(s.max_chars for s in opt_slots) or 1
+    opt_sum = sum(min(s.max_chars, len(sections[s.key].strip())) for s in opt_slots) or 1
     for s in opt_slots:
-        share = min(s.max_chars, int(rem * (s.max_chars / opt_sum)))
+        dem = min(s.max_chars, len(sections[s.key].strip()))
+        share = dem if opt_sum <= rem else min(dem, int(rem * (dem / opt_sum)))
         allocated[s.key] = max(120, share) if rem >= 120 else 0
 
     emitted_slots = []
@@ -3039,7 +3187,8 @@ def _extract_reasoning_tail(transcript_path: str, max_bytes: int = 131_072) -> s
                 continue
             try:
                 obj = json.loads(ln)
-            except Exception:
+            except Exception as _exc:
+                sys.stderr.write(f"[epochseal_continuity_core] _extract_reasoning_tail: {type(_exc).__name__}: {_exc}\n")
                 continue
             if obj.get("type") != "PLANNER_RESPONSE":
                 continue
@@ -3054,8 +3203,8 @@ def _extract_reasoning_tail(transcript_path: str, max_bytes: int = 131_072) -> s
                     flags=re.I,
                 )
                 return re.sub(r"\s+", " ", cleaned).strip()[-260:]
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_continuity_core] _extract_reasoning_tail: {type(_exc).__name__}: {_exc}\n")
     return ""
 
 
@@ -3313,6 +3462,31 @@ def stage_post_tool_delta(
     now = _now_iso()
 
     def _write_delta(con: sqlite3.Connection) -> int:
+        # ES-BUG-10: Deduplicate identical unharvested parallel tool deltas (e.g. repeated read_file ranges)
+        # within the newest 10 rows of the same session/epoch so delta_staging_ring stays compact & clean.
+        dedup_sig = str(payload.get("summary") or "")[:140]
+        recent_rows = con.execute(
+            """
+            SELECT id, tool_name, payload_json
+            FROM delta_staging_ring
+            WHERE session_id = ? AND epoch_num = ? AND harvested = 0
+            ORDER BY id DESC
+            LIMIT 10
+            """,
+            (session_id, int(epoch_num)),
+        ).fetchall()
+        for rid, rtool, rjson in recent_rows:
+            if str(rtool or "") != tname:
+                continue
+            if str(rjson or "") == payload_str:
+                return int(rid)
+            if delta_kind == "read_context" or tname in ("read_file", "view_file"):
+                try:
+                    prev_sum = str((json.loads(rjson or "{}")).get("summary") or "")[:140]
+                    if prev_sum and prev_sum == dedup_sig:
+                        return int(rid)
+                except Exception as _exc:
+                    sys.stderr.write(f"[epochseal_continuity_core] _write_delta: {type(_exc).__name__}: {_exc}\n")
         cur = con.execute(
             """
             INSERT INTO delta_staging_ring (
@@ -3657,13 +3831,13 @@ def append_semantic_durable_facts_entry(
                 for r in rids:
                     try:
                         all_row_ids.append(int(r))
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        sys.stderr.write(f"[epochseal_continuity_core] append_semantic_durable_facts_entry: {type(_exc).__name__}: {_exc}\n")
             elif item.get("row_id") is not None:
                 try:
                     all_row_ids.append(int(item["row_id"]))
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    sys.stderr.write(f"[epochseal_continuity_core] append_semantic_durable_facts_entry: {type(_exc).__name__}: {_exc}\n")
 
             headline = re.sub(r"\s+", " ", str(item.get("headline") or "")).strip(" *:-")
             body = trim_at_sentence_boundary(str(item.get("fact") or item.get("summary") or ""), 600)
@@ -3749,8 +3923,8 @@ def append_durable_facts_log(
             fh_lock.close()
 
 
-def _read_session_recent_failing_gates(session_id: str, limit: int = 4) -> list[str]:
-    """Read recent gate blocks/failures strictly for `session_id` from verify_gate.sqlite (<3ms)."""
+def _read_session_recent_failing_gates(session_id: str, limit: int = 4, max_age_sec: float = 86400.0) -> list[str]:
+    """Read recent gate blocks/failures strictly for `session_id` within last 24h from verify_gate.sqlite (<3ms)."""
     if not session_id:
         return []
     default_state = Path(os.environ.get("AGY_STATE_DIR", str(STATE_DIR))).expanduser()
@@ -3760,15 +3934,27 @@ def _read_session_recent_failing_gates(session_id: str, limit: int = 4) -> list[
     con = None
     try:
         con = sqlite3.connect(f"file:{vg_db}?mode=ro", uri=True, timeout=2.0)
-        rows = con.execute(
-            """
-            SELECT event, detail FROM gate_events
-            WHERE conv_id = ?
-              AND (event LIKE '%BLOCK%' OR event LIKE '%DENY%' OR event LIKE '%FAIL%')
-            ORDER BY id DESC LIMIT ?
-            """,
-            (session_id, max(1, int(limit))),
-        ).fetchall()
+        cutoff = time.time() - max(60.0, float(max_age_sec))
+        try:
+            rows = con.execute(
+                """
+                SELECT event, detail FROM gate_events
+                WHERE conv_id = ? AND ts >= ?
+                  AND (event LIKE '%BLOCK%' OR event LIKE '%DENY%' OR event LIKE '%FAIL%')
+                ORDER BY id DESC LIMIT ?
+                """,
+                (session_id, cutoff, max(1, int(limit))),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            rows = con.execute(
+                """
+                SELECT event, detail FROM gate_events
+                WHERE conv_id = ?
+                  AND (event LIKE '%BLOCK%' OR event LIKE '%DENY%' OR event LIKE '%FAIL%')
+                ORDER BY id DESC LIMIT ?
+                """,
+                (session_id, max(1, int(limit))),
+            ).fetchall()
         return [f"{k}: {str(d or '')[:110]}" for k, d in rows]
     except Exception:
         return []
@@ -3776,8 +3962,8 @@ def _read_session_recent_failing_gates(session_id: str, limit: int = 4) -> list[
         if con is not None:
             try:
                 con.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                sys.stderr.write(f"[epochseal_continuity_core] _read_session_recent_failing_gates: {type(_exc).__name__}: {_exc}\n")
 
 
 def compile_and_store_mpse_card(
@@ -3900,8 +4086,8 @@ def compile_and_store_mpse_card(
                         verified_ok=not bool(sem_snap.get("error")),
                         db_path=db_path,
                     )
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    sys.stderr.write(f"[epochseal_continuity_core] compile_and_store_mpse_card: {type(_exc).__name__}: {_exc}\n")
     canon = json.dumps(card_body, sort_keys=True, ensure_ascii=False)
     card_sha16 = sha16(canon)
     card_body["card_sha16"] = card_sha16

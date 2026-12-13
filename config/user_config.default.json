@@ -5,7 +5,8 @@
   "gemini_config_dir": "~/.gemini/config",
   "systemone": {
     "backend": "gemini-decisions",
-    "model": "gemini-2.5-flash-lite",
+    "model": "gemini-decision-1",
+    "extract_model": "@cf/cloudflare/clairic",
     "host": "127.0.0.1",
     "port": 8090,
     "timeout_sec": 12.0

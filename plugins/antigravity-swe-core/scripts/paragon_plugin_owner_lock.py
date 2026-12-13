@@ -12,6 +12,7 @@ Operator-Locked Design:
     2. Explicit human transfer directive in chat verified by System One `:8090` (`Q_OWNER_LOCK_TRANSFER`, `p >= 0.80`).
 """
 from __future__ import annotations
+import sys
 
 import hashlib
 import hmac
@@ -42,8 +43,8 @@ SHELL_MUTATION_HINT_RE = re.compile(
 def default_protected_roots() -> list[str]:
     home = Path.home()
     return [
-        str((home / "Workspace" / "Antigravity" / "repos" / "epoch-seal").resolve()),
-        str((home / "Workspace" / "Antigravity" / "repos" / "antigravity-intercom").resolve()),
+        str((home / ".antigravity-agi" / "repo" / "plugins" / "epochseal-continuity").resolve()),
+        str((home / ".antigravity-agi" / "repo" / "plugins" / "antigravity-intercom").resolve()),
         str((home / ".gemini" / "config" / "plugins" / "antigravity-swe-core").resolve()),
         str((home / ".gemini" / "config" / "plugins" / "antigravity-intercom").resolve()),
         str((home / ".gemini" / "config" / "plugins" / "epochseal-continuity").resolve()),
@@ -313,8 +314,8 @@ def check_plugin_owner_lock_for_write(
                             matched_target=cd_res,
                         )
                     eff_bases.append(cd_res)
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    sys.stderr.write(f"[paragon_plugin_owner_lock] check_plugin_owner_lock_for_write: {type(_exc).__name__}: {_exc}\n")
         for tok in re.findall(r"[^\s;&|\"'()<>]+", cmd):
             if "/" not in tok and tok not in ("epoch-seal", "antigravity-intercom", "antigravity-swe-core", "epochseal-continuity", "tencentdb-memory", "epochseal-hook-cortex", "hook-cortex"):
                 continue
@@ -373,8 +374,8 @@ def verify_and_transfer_owner_via_systemone(
         g = (cal.get("gates") or {}).get("Q_OWNER_LOCK_TRANSFER") or {}
         if g.get("armed"):
             xfer_t = float(g["actThreshold"])
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[paragon_plugin_owner_lock] verify_and_transfer_owner_via_systemone: {type(_exc).__name__}: {_exc}\n")
     if p_xfer < xfer_t:
         return {
             "ok": False,

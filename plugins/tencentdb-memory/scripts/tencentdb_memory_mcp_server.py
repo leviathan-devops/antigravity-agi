@@ -85,11 +85,11 @@ def _format_recall(data: dict) -> str:
 
 
 @mcp.tool()
-def tdai_recall(query: str, limit: int = 8, layers: str = "l0,l1,l2,l3", domain: str = "") -> str:
-    """Semantic recall across primary + domain agents on L0 (logs/checkpoints), L1 (atomic facts), L2 (scenarios), and L3."""
+def tdai_recall(query: str, limit: int = 8, layers: str = "l0,l1,l2,l3", domain: str = "", scope: str = "team", session_id: str = "") -> str:
+    """Semantic recall across Antigravity team agents (scope='team') or strictly this session (scope='session') on L0/L1/L2/L3."""
     try:
         layer_list = [x.strip() for x in layers.split(",") if x.strip()]
-        return _format_recall(recall(query, limit=limit, layers=layer_list, domain=domain))
+        return _format_recall(recall(query, limit=limit, layers=layer_list, domain=domain, scope=scope, session_id=session_id))
     except TdaiMemoryError as exc:
         return f"TDAI_ERROR: {exc}"
 

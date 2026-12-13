@@ -9,22 +9,14 @@ import { resolveThreadGraphBridges } from './multibrain_bridges.mjs';
 const execFileAsync = promisify(execFile);
 
 // Post-2026-11-25 Cutover:
-// - AGY_DB is the ONLY writable Threads store (origin='antigravity', mirrored under Workspace/THREADS/antigravity/).
+// - AGY_DB is the ONLY writable Threads store (origin='antigravity', mirrored under ~/.antigravity-agi/data/threads-mirror/antigravity/).
 // - AETHER_RO_DB is strictly READ-ONLY historical Aether context (omp + mimocode).
-function _loadAgiCfg() {
-  try {
-    const p = join(homedir(), '.antigravity-agi', 'config.json');
-    if (existsSync(p)) return JSON.parse(readFileSync(p, 'utf-8'));
-  } catch {}
-  return {};
-}
-const _DATA_ROOT = process.env.AGY_DATA_ROOT || _loadAgiCfg().data_root || join(homedir(), '.antigravity-agi', 'data');
 const AGY_DB =
-  process.env.AGY_THREADS_DB || join(_DATA_ROOT, 'threads', 'store.sqlite');
+  process.env.AGY_THREADS_DB || path.join(process.env.AGY_DATA_ROOT || path.join(os.homedir(), '.antigravity-agi', 'data'), 'threads', 'store.sqlite');
 const AETHER_RO_DB =
   process.env.AETHER_THREADS_RO_DB || join(homedir(), '.omp', 'threads', 'store.sqlite');
 const AGY_THREADS_CLI =
-  process.env.AGY_THREADS_CLI || join(homedir(), '.local', 'bin', 'agy-threads');
+  process.env.AGY_THREADS_CLI || path.join(os.homedir(), '.local', 'bin', 'agy-threads');
 
 function computeStaleness(updatedAtMs, status) {
   if (status === 'closed') return { label: 'closed', level: 'closed', ageDays: null };
@@ -37,7 +29,27 @@ function computeStaleness(updatedAtMs, status) {
   return { label: 'stale', level: 'stale', ageDays: Number(ageDays.toFixed(1)) };
 }
 
-function parseMicroThreads(body) {
+function extractHarnessWatermark(body, fallbackOrigin = '') {
+  const raw = String(body || '');
+  const trimmed = raw.trimStart();
+  const m = /^\(([A-Za-z0-9._-]{2,16})\)(?:\r?\n+|\s+)/.exec(trimmed);
+  if (m) {
+    const tag = m[1].toUpperCase();
+    return {
+      harness: tag,
+      harnessExplicit: true,
+      cleanBody: trimmed.slice(m[0].length).trimStart(),
+    };
+  }
+  const orig = String(fallbackOrigin || '').toLowerCase();
+  if (orig.includes('antigravity') || orig === 'agy') return { harness: 'AGY', harnessExplicit: false, cleanBody: raw };
+  if (orig.includes('omp')) return { harness: 'OMP', harnessExplicit: false, cleanBody: raw };
+  if (orig.includes('mimo')) return { harness: 'MIMO', harnessExplicit: false, cleanBody: raw };
+  if (orig.includes('opencode')) return { harness: 'OPENCODE', harnessExplicit: false, cleanBody: raw };
+  return { harness: '', harnessExplicit: false, cleanBody: raw };
+}
+
+function parseMicroThreads(body, fallbackOrigin = '') {
   if (!body) return [];
   const lines = body.split(/\r?\n/);
   const micros = [];
@@ -63,12 +75,12 @@ function parseMicroThreads(body) {
   if (current) micros.push(current);
   return micros.map((mt) => {
     const text = mt.lines.join('\n').trim();
-    const entries = parseMarkdownEntries(text);
+    const entries = parseMarkdownEntries(text, fallbackOrigin);
     return { name: mt.name, title: mt.title, tags: mt.tags, entryCount: entries.length, entries, body: text };
   });
 }
 
-function parseMarkdownEntries(text) {
+function parseMarkdownEntries(text, fallbackOrigin = '') {
   if (!text) return [];
   const lines = text.split(/\r?\n/);
   const entries = [];
@@ -77,7 +89,11 @@ function parseMarkdownEntries(text) {
     const m = /^##\s+\[([^\]]+)\]\s*(.+)$/.exec(line);
     if (m) {
       if (cur) {
-        cur.body = cur.lines.join('\n').trim();
+        const rawBody = cur.lines.join('\n').trim();
+        const wm = extractHarnessWatermark(rawBody, fallbackOrigin);
+        cur.body = wm.cleanBody;
+        cur.harness = wm.harness;
+        cur.harnessExplicit = wm.harnessExplicit;
         delete cur.lines;
         entries.push(cur);
       }
@@ -98,7 +114,11 @@ function parseMarkdownEntries(text) {
     }
   }
   if (cur) {
-    cur.body = cur.lines.join('\n').trim();
+    const rawBody = cur.lines.join('\n').trim();
+    const wm = extractHarnessWatermark(rawBody, fallbackOrigin);
+    cur.body = wm.cleanBody;
+    cur.harness = wm.harness;
+    cur.harnessExplicit = wm.harnessExplicit;
     delete cur.lines;
     entries.push(cur);
   }
@@ -211,8 +231,22 @@ export async function getThreadsSnapshot() {
         body = '';
       }
     }
-    const micros = parseMicroThreads(body);
+    const micros = parseMicroThreads(body, r.origin);
     const dbEntries = entriesBySlug.get(r.slug) || [];
+    const mainParsed = parseMarkdownEntries(splitMainBody(body), r.origin);
+    const harnessSet = new Set();
+    for (const pe of mainParsed) {
+      if (pe.harness) harnessSet.add(pe.harness);
+    }
+    for (const mt of micros) {
+      for (const me of mt.entries || []) {
+        if (me.harness) harnessSet.add(me.harness);
+      }
+    }
+    if (!harnessSet.size) {
+      const wm = extractHarnessWatermark('', r.origin);
+      if (wm.harness) harnessSet.add(wm.harness);
+    }
     const tagSet = new Set();
     for (const e of dbEntries) {
       for (const t of String(e.tags || '')
@@ -245,11 +279,12 @@ export async function getThreadsSnapshot() {
       updatedAt: Number(r.updated_at) || 0,
       pinned: pinnedMap.has(r.slug),
       pinnedAt: pinnedMap.get(r.slug) || null,
-      entryCount: entryCountMap.get(r.slug) || parseMarkdownEntries(splitMainBody(body)).length,
+      entryCount: entryCountMap.get(r.slug) || mainParsed.length,
       microCount: micros.length,
       microNames: micros.map((m) => m.name),
       objectCount: (objectsBySlug.get(r.slug) || []).length,
       graphBridges: resolveThreadGraphBridges(r.slug, objectsBySlug.get(r.slug) || []),
+      harnesses: [...harnessSet],
       tags: [...tagSet].slice(0, 10),
       staleness,
       outgoing: outLinks,
@@ -298,8 +333,22 @@ async function queryDetailInDb(dbPath, clean, isAntigravity) {
     }
   }
   const mainBody = splitMainBody(body);
-  const microThreads = parseMicroThreads(body);
-  const parsedEntries = parseMarkdownEntries(mainBody);
+  const microThreads = parseMicroThreads(body, r.origin);
+  const parsedEntries = parseMarkdownEntries(mainBody, r.origin);
+  const enrichedDbEntries = entries.map((e) => {
+    const wm = extractHarnessWatermark(e.body || '', e.origin || r.origin);
+    return { ...e, body: wm.cleanBody, harness: wm.harness, harnessExplicit: wm.harnessExplicit };
+  });
+  const finalEntries = enrichedDbEntries.length ? enrichedDbEntries : parsedEntries.reverse();
+  const harnessSet = new Set();
+  for (const e of finalEntries) {
+    if (e.harness) harnessSet.add(e.harness);
+  }
+  for (const mt of microThreads) {
+    for (const me of mt.entries || []) {
+      if (me.harness) harnessSet.add(me.harness);
+    }
+  }
   return {
     slug: r.slug,
     kind: r.kind,
@@ -314,8 +363,9 @@ async function queryDetailInDb(dbPath, clean, isAntigravity) {
     pinned: isAntigravity && pinned.length > 0,
     staleness: computeStaleness(r.updated_at, r.status),
     writable: isAntigravity && r.status !== 'closed',
+    harnesses: [...harnessSet],
     mainBody,
-    entries: entries.length ? entries : parsedEntries.reverse(),
+    entries: finalEntries,
     microThreads,
     objects,
     graphBridges: resolveThreadGraphBridges(r.slug, objects || []),

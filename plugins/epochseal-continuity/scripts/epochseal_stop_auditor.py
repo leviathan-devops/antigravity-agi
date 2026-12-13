@@ -7,6 +7,7 @@ Runs post-compaction behavioral alignment scoring via System One Paragon (:8090)
 `epochseal_v7_semantica_benched.py` and re-exported here via thin delegates for compatibility.)
 """
 from __future__ import annotations
+import sys
 
 import json
 import re
@@ -39,7 +40,8 @@ def _read_latest_turn_summary(transcript_path: str) -> tuple[int, str, list[str]
             continue
         try:
             obj = json.loads(s)
-        except Exception:
+        except Exception as _exc:
+            sys.stderr.write(f"[epochseal_stop_auditor] _read_latest_turn_summary: {type(_exc).__name__}: {_exc}\n")
             continue
         if isinstance(obj.get("step"), int):
             step_idx = max(step_idx, int(obj["step"]))

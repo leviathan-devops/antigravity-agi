@@ -197,8 +197,8 @@ def _workspace_cwd_context(payload: dict[str, Any]) -> dict[str, Any]:
             )
             if rr.returncode == 0:
                 branch = rr.stdout.strip()
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[paragon_enforcement_hook] git rev-parse error: {_exc}\n")
     return {"cwd": raw_cwd, "workspace": ws_name, "branch": branch}
 
 
@@ -443,7 +443,8 @@ def _step_returned_mcp_error(transcript_path: str, step_idx: int | None) -> bool
         for raw in reversed(lines[-20:]):
             try:
                 obj = json.loads(raw)
-            except Exception:
+            except Exception as _exc:
+                sys.stderr.write(f"[paragon_enforcement_hook] transcript json parse error: {_exc}\n")
                 continue
             idx = obj.get("index", obj.get("stepIdx", obj.get("step_index")))
             if step_idx is not None and idx is not None and int(idx) != int(step_idx):
@@ -453,7 +454,8 @@ def _step_returned_mcp_error(transcript_path: str, step_idx: int | None) -> bool
                 return True
             if step_idx is not None and idx is not None:
                 break
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[paragon_enforcement_hook] transcript tail read error: {_exc}\n")
         return False
     return False
 
@@ -836,6 +838,14 @@ def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
     elif tool_name == "swarm":
         if args.get("action") == "add":
             req_m = str(args.get("model") or "")
+            if temporal_ticket_fsm.is_banned_legacy_model(req_m):
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        f"BANNED_LEGACY_MODEL_USE_HYDROGEN: Permanently banned pre-Gemini-4 / lite model '{req_m}'. "
+                        "Use Gemini 4 Hydrogen (`gemini-4-hydrogen-medium`/`high`) instead."
+                    ),
+                }
             if temporal_ticket_fsm.is_heavy_tier_model(req_m):
                 return {
                     "decision": "deny",

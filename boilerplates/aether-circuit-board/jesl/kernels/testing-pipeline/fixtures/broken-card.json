@@ -1,0 +1,15 @@
+{
+  "target": {
+    "kind": "card",
+    "path": "kernels/testing-pipeline/fixtures/broken-card.json",
+    "entry": "n/a",
+    "card": "kernels/testing-pipeline/fixtures/broken-card.json",
+    "productionInputs": [
+      { "name": "golden", "vars": {}, "expect": "PASS" }
+    ],
+    "note": "This vars file IS the broken card: cast as a card it has no $schema/nodes, so decode refuses loud with [JESL UNKNOWN-NODE] (exit 2 inside L1, kernel exit 1). Self-referential by design — no extra card file needed."
+  },
+  "cmd": "bunx tsc --noEmit && npx vitest run tests/journal.test.ts",
+  "command": "bun run cli/main.ts run kernels/testing-pipeline/fixtures/broken-card.json",
+  "input": "bun run cli/main.ts run kernels/demo-guard/workflow.json"
+}

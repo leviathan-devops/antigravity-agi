@@ -32,6 +32,7 @@ from typing import Any
 
 import tencentdb_client as tdai_client
 import tencentdb_domain_router as domain_router
+import tencentdb_session_agents as session_agents
 from tencentdb_state_store import open_db, run_write_tx
 
 MAX_SCENE_BYTES = 25_600
@@ -240,8 +241,24 @@ def get_cached_clean_user_prompt(conv_id: str, *, db_path: Path | None = None) -
         con.close()
 
 
-def _domain_identity(domain_slug: str, timeout: float = 2.5) -> tuple[dict[str, str], dict[str, Any]]:
-    prov = domain_router.resolve_agent_id(domain_slug, timeout=timeout)
+def _domain_identity(
+    domain_slug: str,
+    timeout: float = 2.5,
+    *,
+    session_id: str = "",
+    use_vault: bool = False,
+) -> tuple[dict[str, str], dict[str, Any]]:
+    cfg = tdai_client.load_config()
+    team_id = cfg["team_id"]
+    user_id = cfg["user_id"]
+    vault_id = str(cfg.get("shared_vault_agent_id") or cfg.get("agent_id") or session_agents.TEAM_SHARED_VAULT_AGENT_ID)
+    if use_vault or not (session_id or "").strip():
+        prov = {"ok": True, "team_id": team_id, "agent_id": vault_id, "user_id": user_id, "agent_name": session_agents.TEAM_SHARED_VAULT_NAME}
+    else:
+        cfg_with_key = {**cfg, "_auth_key": tdai_client._key(cfg)}
+        res = session_agents.resolve_agy_session_agent(cfg_with_key, session_id=session_id, workspace=domain_slug)
+        aid = str(res.get("agent_id") or vault_id)
+        prov = {"ok": bool(aid), "team_id": team_id, "agent_id": aid, "user_id": user_id, "agent_name": res.get("agent_name", "")}
     ident = {
         "team_id": prov["team_id"],
         "agent_id": prov["agent_id"],
@@ -260,7 +277,7 @@ def auto_recall_and_load_mmd(
     db_path: Path | None = None,
 ) -> dict[str, Any]:
     """SessionStart TDAI output hook using verified live `:8420` routes (NEVER 404 `/v3/recall`)."""
-    ident, prov = _domain_identity(domain_slug, timeout=timeout)
+    ident, prov = _domain_identity(domain_slug, timeout=timeout, session_id=conv_id)
     safe_sid = sanitize_offload_session_id(conv_id)
     q = (query or domain_slug or "active project context").strip()[:400]
 
@@ -423,7 +440,7 @@ def mirror_scenario_delta(
     MemoryCore (whose `/v3/scenario/write` is update-only), seeds AT MOST ONCE per distinct content
     hash via `/v3/conversation/add` (role=assistant) so identical working surfaces NEVER spam L0.
     """
-    ident, prov = _domain_identity(domain_slug, timeout=timeout)
+    ident, prov = _domain_identity(domain_slug, timeout=timeout, session_id=conv_id)
     if not prov.get("ok"):
         err_s = str(prov.get("error", "agent_resolve_failed"))
         return {"ok": False, "code": "TDAI_OUTPUT_DEGRADED", "error": err_s}
@@ -552,7 +569,7 @@ def clean_swap_auto_capture(
     if not messages:
         return {"ok": True, "skipped": True, "reason": "EMPTY_CLEAN_CAPTURE", "echo_count": 0}
 
-    ident, prov = _domain_identity(domain_slug, timeout=timeout)
+    ident, prov = _domain_identity(domain_slug, timeout=timeout, session_id=conv_id)
     if not prov.get("ok"):
         err_s = str(prov.get("error", "agent_resolve_failed"))
         return {"ok": False, "code": "TDAI_OUTPUT_DEGRADED", "error": err_s, "echo_count": 0}
@@ -593,7 +610,7 @@ def publish_verified_skill(
     timeout: float = 5.0,
 ) -> dict[str, Any]:
     """/distill & MCP hook: publish verified skill via POST `:8420/v3/skill/create`."""
-    ident, prov = _domain_identity(domain_slug, timeout=timeout)
+    ident, prov = _domain_identity(domain_slug, timeout=timeout, use_vault=True)
     if not prov.get("ok"):
         return {"ok": False, "code": "TDAI_OUTPUT_DEGRADED", "error": str(prov.get("error", "agent_resolve_failed"))}
     clean_name = name.strip()[:80]

@@ -1,0 +1,16 @@
+{
+  "target": {
+    "kind": "node",
+    "path": "core/journal.ts",
+    "entry": "verifyChain",
+    "focusedTest": "tests/journal.test.ts",
+    "card": "kernels/scope-check/workflow.json",
+    "productionInputs": [
+      { "name": "golden", "vars": {}, "expect": "PASS" },
+      { "name": "hostile-empty", "vars": { "items": [] }, "expect": "PASS", "value": 0 }
+    ]
+  },
+  "cmd": "bunx tsc --noEmit && npx vitest run tests/journal.test.ts",
+  "command": "bun run cli/main.ts run kernels/scope-check/workflow.json",
+  "input": "bun run cli/main.ts run kernels/demo-guard/workflow.json"
+}

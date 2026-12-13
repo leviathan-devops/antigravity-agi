@@ -18,7 +18,8 @@ function safeReadJson(p, fallback = null) {
   try {
     if (!existsSync(p)) return fallback;
     return JSON.parse(readFileSync(p, 'utf-8'));
-  } catch {
+  } catch (err) {
+    console.error(`[hook_store] safeReadJson(${p}) error:`, err?.message || err);
     return fallback;
   }
 }
@@ -27,7 +28,8 @@ function openRo(dbPath) {
   if (!existsSync(dbPath)) return null;
   try {
     return new DatabaseSync(dbPath, { readOnly: true });
-  } catch {
+  } catch (err) {
+    console.error(`[hook_store] openRo(${dbPath}) error:`, err?.message || err);
     return null;
   }
 }
@@ -36,7 +38,8 @@ function queryAll(db, sql, params = []) {
   if (!db) return [];
   try {
     return db.prepare(sql).all(...params);
-  } catch {
+  } catch (err) {
+    console.error(`[hook_store] queryAll error:`, err?.message || err);
     return [];
   }
 }
@@ -45,7 +48,8 @@ function queryOne(db, sql, params = []) {
   if (!db) return null;
   try {
     return db.prepare(sql).get(...params) || null;
-  } catch {
+  } catch (err) {
+    console.error(`[hook_store] queryOne error:`, err?.message || err);
     return null;
   }
 }
@@ -66,8 +70,8 @@ function findSymbolLine(pluginSlug, fileName, pattern) {
         return { file: full, line: i + 1, excerpt };
       }
     }
-  } catch {
-    // ignore
+  } catch (err) {
+    console.error(`[hook_store] findSymbolLine(${full}) error:`, err?.message || err);
   }
   return { file: full, line: 1, excerpt: '' };
 }
@@ -82,8 +86,8 @@ function loadAggregatedHooks() {
     try {
       const mt = statSync(hPath).mtimeMs;
       if (mt > newestMtime) newestMtime = mt;
-    } catch {
-      // ignore
+    } catch (err) {
+      console.error(`[hook_store] statSync(${hPath}) error:`, err?.message || err);
     }
     const cfg = safeReadJson(hPath, {});
     const parsed = parseRawHooksMap(cfg);
@@ -499,20 +503,90 @@ export function getWireSnapshot(filter = '') {
 
     const triads = queryAll(
       vgDb,
-      `SELECT id, conv_id, hook, member_id, family_id, severity, judge_p, judge_policy, evidence_file, evidence_line, evidence_detail, ts
+      `SELECT id, conv_id, hook, member_id, family_id, tier, to_state, judge_p, judge_policy, judge_status, triad_json, ts
        FROM paragon_triads ORDER BY id DESC LIMIT 60`
-    ).filter((r) => !q || `${r.hook} ${r.member_id} ${r.family_id} ${r.evidence_detail}`.toLowerCase().includes(q));
+    ).filter((r) => !q || `${r.hook} ${r.member_id} ${r.family_id} ${r.tier} ${r.triad_json}`.toLowerCase().includes(q));
 
-    const cache = queryAll(
+    const rawCache = queryAll(
       vgDb,
-      `SELECT cache_key, qid, status, prob, policy, created_at
-       FROM judge_cache ORDER BY created_at DESC LIMIT 60`
-    ).filter((r) => !q || `${r.qid} ${r.status} ${r.policy}`.toLowerCase().includes(q));
+      `SELECT cache_key, response_json, ts
+       FROM judge_cache ORDER BY ts DESC LIMIT 60`
+    );
+    const cache = [];
+    for (const r of rawCache) {
+      const numTs = Number(r.ts);
+      const createdAt =
+        Number.isFinite(numTs) && numTs > 1e9
+          ? new Date(numTs > 1e12 ? numTs : numTs * 1000).toISOString()
+          : typeof r.ts === 'string' && r.ts.trim()
+            ? r.ts.trim()
+            : '';
+      let parsed = null;
+      if (typeof r.response_json === 'string' && r.response_json.trim()) {
+        try {
+          parsed = JSON.parse(r.response_json);
+        } catch (err) {
+          console.error('[hook_store] judge_cache response_json parse error:', err?.message || String(err));
+        }
+      }
+      const model = (parsed && typeof parsed.model === 'string' && parsed.model) || 'imajev-4b';
+      const answers = parsed && parsed.answers && typeof parsed.answers === 'object' ? parsed.answers : null;
+      if (answers && Object.keys(answers).length > 0) {
+        for (const [qid, ans] of Object.entries(answers)) {
+          const a = ans && typeof ans === 'object' ? ans : {};
+          const rawProb = a.noul ?? a.prob ?? a.probability ?? a.p ?? 0;
+          const prob = Number.isFinite(Number(rawProb)) ? Number(rawProb) : 0;
+          const abstained = Boolean(a.abstained);
+          const policy =
+            typeof a.policy === 'string' && a.policy
+              ? a.policy
+              : abstained
+                ? 'abstain'
+                : prob >= 0.55
+                  ? 'act'
+                  : 'allow';
+          const status =
+            typeof a.status === 'string' && a.status
+              ? a.status
+              : abstained
+                ? 'ABSTAINED'
+                : 'OK';
+          cache.push({
+            cache_key: r.cache_key,
+            ts: r.ts,
+            created_at: createdAt,
+            qid,
+            prob,
+            policy,
+            status,
+            model,
+            response_json: r.response_json,
+          });
+        }
+      } else {
+        const rawProb = parsed && (parsed.prob ?? parsed.noul ?? parsed.probability ?? 0);
+        const prob = Number.isFinite(Number(rawProb)) ? Number(rawProb) : 0;
+        cache.push({
+          cache_key: r.cache_key,
+          ts: r.ts,
+          created_at: createdAt,
+          qid: (parsed && (parsed.qid || parsed.question_id)) || String(r.cache_key || '').slice(0, 12) || 'cached',
+          prob,
+          policy: (parsed && parsed.policy) || (prob >= 0.55 ? 'act' : 'allow'),
+          status: (parsed && parsed.status) || (parsed && parsed.ok === false ? 'ERR' : 'OK'),
+          model,
+          response_json: r.response_json,
+        });
+      }
+    }
+    const filteredCache = cache.filter(
+      (r) => !q || `${r.cache_key} ${r.qid} ${r.policy} ${r.status} ${r.model} ${r.response_json}`.toLowerCase().includes(q)
+    );
 
     return {
       events: events.slice(0, 80),
       triads: triads.slice(0, 40),
-      judgeCache: cache.slice(0, 40),
+      judgeCache: filteredCache.slice(0, 40),
     };
   } finally {
     vgDb?.close();

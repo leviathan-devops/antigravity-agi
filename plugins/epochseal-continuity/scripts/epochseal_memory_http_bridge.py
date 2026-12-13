@@ -10,6 +10,7 @@ Zero cross-plugin Python imports (passes `validate_standalone_plugin.py` Lock 1)
     for delta-harvest filtering, Phase-2 curation shortlisting, and Turn-1 behavioral recall audits.
 """
 from __future__ import annotations
+import sys
 
 import json
 import os
@@ -34,7 +35,7 @@ _SECRET_RES = (
 )
 
 _DOMAIN_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("agt-example-app", ("example-project", "canvas-app", "example-app", "example-app")),
+    
     ("agt-epoch-seal", ("epoch-seal", "epochseal", "epochseal-continuity", "tencentdb-memory", "antigravity-swe-core")),
     ("agt-intercom-board", ("antigravity-intercom", "intercom")),
     ("agt-media-hyperframes", ("hyperframes", "gflow", "flow-studio")),
@@ -65,8 +66,8 @@ def log_hook_error(hook: str, location: str, exc: BaseException | str) -> None:
         detail = f"{type(exc).__name__}: {exc}" if isinstance(exc, BaseException) else str(exc)
         with log_path.open("a", encoding="utf-8") as fh:
             fh.write(f"{ts} [{hook}] {location} :: {detail.replace(chr(10), ' ')[:500]}\n")
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_memory_http_bridge] log_hook_error: {type(_exc).__name__}: {_exc}\n")
 
 
 def classify_domain_fallback(path_or_text: str) -> str:
@@ -98,15 +99,19 @@ def read_domain_anchor_ro(conv_id: str, project_slug: str = "", worktree: str = 
                     (conv_id,),
                 ).fetchone()
                 if row and row[0]:
-                    return str(row[0])
-            except Exception:
-                pass
+                    cand_dom = str(row[0])
+                    if cand_dom != FALLBACK_DOMAIN:
+                        return cand_dom
+                    refined = classify_domain_fallback(f"{worktree} {project_slug}")
+                    return refined if refined != FALLBACK_DOMAIN else cand_dom
+            except Exception as _exc:
+                sys.stderr.write(f"[epochseal_memory_http_bridge] read_domain_anchor_ro: {type(_exc).__name__}: {_exc}\n")
             finally:
                 if ro is not None:
                     try:
                         ro.close()
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        sys.stderr.write(f"[epochseal_memory_http_bridge] read_domain_anchor_ro: {type(_exc).__name__}: {_exc}\n")
     return classify_domain_fallback(f"{worktree} {project_slug}")
 
 
@@ -118,6 +123,7 @@ def _load_tdai_identity() -> dict[str, Any] | None:
         env_p = os.environ.get(env_k, "").strip()
         if env_p:
             candidates.append(Path(env_p).expanduser())
+    candidates.append(Path.home() / ".gemini" / "config" / "tdai_memory_config.json")
     candidates.append(Path.home() / ".gemini" / "config" / "tdai-identity.json")
     candidates.append(resolve_state_dir() / "tdai-identity.json")
     for p in candidates:
@@ -127,7 +133,8 @@ def _load_tdai_identity() -> dict[str, Any] | None:
             d = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(d, dict) and (d.get("core") or d.get("base_url")):
                 return d
-        except Exception:
+        except Exception as _exc:
+            sys.stderr.write(f"[epochseal_memory_http_bridge] _load_tdai_identity: {type(_exc).__name__}: {_exc}\n")
             continue
     return None
 
@@ -141,8 +148,8 @@ def _resolve_tdai_key(ident: dict[str, Any]) -> str:
                 val = kp.read_text(encoding="utf-8").strip()
                 if val:
                     return val
-            except Exception:
-                pass
+            except Exception as _exc:
+                sys.stderr.write(f"[epochseal_memory_http_bridge] _resolve_tdai_key: {type(_exc).__name__}: {_exc}\n")
     return str(ident.get("user_key") or ident.get("api_key") or "").strip()
 
 
@@ -191,20 +198,61 @@ def is_tdai_response_ok(resp: Any) -> bool:
     return False
 
 
-def _tdai_agent_ids(ident: dict[str, Any]) -> tuple[str, str, str]:
-    return (
-        str(ident.get("team_id") or ""),
-        str(ident.get("agent_id") or ""),
-        str(ident.get("user_id") or ident.get("owner_user_id") or ""),
-    )
+def _lookup_session_agent_ro(team_id: str, session_id: str) -> str:
+    """Lock-1 standalone read-only lookup of per-session agent_id from tdai-session-agents.sqlite."""
+    sid = (session_id or "").strip()
+    for pfx in ("ws-ck-", "offload-", "scene-"):
+        if sid.startswith(pfx):
+            sid = sid[len(pfx):]
+            break
+    if not sid or sid.startswith(("kb-", "csa-", "threads-", "ws-pulse-feed")):
+        return ""
+    db_env = os.environ.get("AGY_TDAI_SESSION_AGENTS_DB", "").strip()
+    db_path = Path(db_env).expanduser() if db_env else (resolve_state_dir() / "tdai-session-agents.sqlite")
+    if not db_path.is_file():
+        return ""
+    ro: sqlite3.Connection | None = None
+    try:
+        ro = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.5)
+        row = ro.execute(
+            "SELECT team_id, agent_id FROM session_agents WHERE session_id = ?",
+            (sid,),
+        ).fetchone()
+        if not row and len(sid) >= 8:
+            row = ro.execute(
+                "SELECT team_id, agent_id FROM session_agents WHERE session_id LIKE ? ORDER BY last_seen_at DESC LIMIT 1",
+                (f"{sid[:8]}%",),
+            ).fetchone()
+        if row and row[1] and (not team_id or str(row[0]) == team_id):
+            return str(row[1]).strip()
+    except Exception:
+        return ""
+    finally:
+        if ro is not None:
+            ro.close()
+    return ""
 
 
-def recall_layers(query: str, layers: tuple[str, ...] = ("l1",), limit: int = 8, timeout: float = 3.0) -> dict[str, Any]:
+def _tdai_agent_ids(ident: dict[str, Any], session_id: str = "") -> tuple[str, str, str]:
+    team_id = str(ident.get("team_id") or "")
+    default_agent = str(ident.get("shared_vault_agent_id") or ident.get("agent_id") or "")
+    user_id = str(ident.get("user_id") or ident.get("owner_user_id") or "")
+    resolved_agent = _lookup_session_agent_ro(team_id, session_id) if session_id else ""
+    return (team_id, resolved_agent or default_agent, user_id)
+
+
+def recall_layers(
+    query: str,
+    layers: tuple[str, ...] = ("l1",),
+    limit: int = 8,
+    timeout: float = 3.0,
+    session_id: str = "",
+) -> dict[str, Any]:
     out: dict[str, Any] = {"l0": [], "l1": [], "l2": [], "l3": []}
     ident = _load_tdai_identity()
     if not ident:
         return out
-    team_id, agent_id, user_id = _tdai_agent_ids(ident)
+    team_id, agent_id, user_id = _tdai_agent_ids(ident, session_id=session_id)
     base_ids = {"team_id": team_id, "agent_id": agent_id, "user_id": user_id}
     if "l3" in layers:
         r3 = _tdai_post("/v3/core/read", {**base_ids}, timeout=timeout)
@@ -265,14 +313,14 @@ def latest_l0_records_ro(
                 if workspace and ws and ws != workspace and (not session_id or sid != session_id):
                     continue
                 rows.append({"id": f"local-{rid}", "content": content, "timestamp": ts, "workspace": ws, "session_id": sid})
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[epochseal_memory_http_bridge] latest_l0_records_ro: {type(_exc).__name__}: {_exc}\n")
         finally:
             if ro is not None:
                 try:
                     ro.close()
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    sys.stderr.write(f"[epochseal_memory_http_bridge] latest_l0_records_ro: {type(_exc).__name__}: {_exc}\n")
     if not rows:
         remote = recall_layers(marker, layers=("l0",), limit=max(limit * 2, 10), timeout=timeout).get("l0") or []
         sid8 = (session_id or "")[:8].lower()
@@ -311,7 +359,7 @@ def store_checkpoint_http(
     ident = _load_tdai_identity()
     if not ident:
         return {"ok": False, "code": "TDAI_CONFIG_MISSING"}
-    team_id, agent_id, user_id = _tdai_agent_ids(ident)
+    team_id, agent_id, user_id = _tdai_agent_ids(ident, session_id=session_id)
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
     body_lines = [
         "[AGY-CHECKPOINT]",
@@ -356,7 +404,7 @@ def store_fact_http(
     ident = _load_tdai_identity()
     if not ident:
         return {"ok": False, "code": "TDAI_CONFIG_MISSING"}
-    team_id, agent_id, user_id = _tdai_agent_ids(ident)
+    team_id, agent_id, user_id = _tdai_agent_ids(ident, session_id=session_id)
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
     header = "[AGY-FACT]" + (f" {title}" if title else "")
     content = f"{header}\ntimestamp: {ts}\nworkspace: {workspace}\ntags: {tags}\nsession_id: {session_id}\n\n{redact(text)}"

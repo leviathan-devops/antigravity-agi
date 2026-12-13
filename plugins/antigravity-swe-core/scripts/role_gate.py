@@ -15,6 +15,7 @@ Zero decision logic. Strictly read-only normalization and source discrimination:
   5. WarheadCardRegistry: Validates and loads static JSON WarheadCards (WarheadCard.v1).
 """
 from __future__ import annotations
+import sys
 
 import ast
 import io
@@ -143,7 +144,8 @@ def _read_specific_full_line(
             continue
         try:
             obj = json.loads(line)
-        except Exception:
+        except Exception as _exc:
+            sys.stderr.write(f"[role_gate] _read_specific_full_line: {type(_exc).__name__}: {_exc}\n")
             continue
         if obj.get("step_index") == step_idx:
             return obj
@@ -277,7 +279,8 @@ def extract_clean_user_requests(
                 continue
             try:
                 obj = json.loads(line)
-            except Exception:
+            except Exception as _exc:
+                sys.stderr.write(f"[role_gate] extract_clean_user_requests: {type(_exc).__name__}: {_exc}\n")
                 continue
             if obj.get("type") != "USER_INPUT":
                 continue
@@ -299,7 +302,8 @@ def extract_clean_user_requests(
                         continue
                     try:
                         obj = json.loads(line)
-                    except Exception:
+                    except Exception as _exc:
+                        sys.stderr.write(f"[role_gate] extract_clean_user_requests: {type(_exc).__name__}: {_exc}\n")
                         continue
                     if obj.get("type") != "USER_INPUT":
                         continue
@@ -342,7 +346,8 @@ def extract_logical_user_turns(
                 continue
             try:
                 obj = json.loads(line)
-            except Exception:
+            except Exception as _exc:
+                sys.stderr.write(f"[role_gate] extract_logical_user_turns: {type(_exc).__name__}: {_exc}\n")
                 continue
             typ = obj.get("type")
             if typ == "USER_INPUT":

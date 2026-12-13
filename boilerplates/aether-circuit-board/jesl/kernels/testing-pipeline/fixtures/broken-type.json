@@ -1,0 +1,16 @@
+{
+  "target": {
+    "kind": "node",
+    "path": "kernels/testing-pipeline/fixtures/broken-target.ts",
+    "entry": "n/a",
+    "focusedTest": "n/a",
+    "card": "kernels/scope-check/workflow.json",
+    "productionInputs": [
+      { "name": "golden", "vars": {}, "expect": "PASS" }
+    ],
+    "note": "The broken target is generated inline by the L0 command itself (printf to /tmp/est-broken-target.ts): a vars JSON file cannot carry a type error, so the fixture documents the target while the command materializes it. No repo file is touched."
+  },
+  "cmd": "printf 'const x: number = \"nope\";\\nexport const y = x + 1;\\n' > /tmp/est-broken-target.ts && bunx tsc --noEmit /tmp/est-broken-target.ts",
+  "command": "bun run cli/main.ts run kernels/scope-check/workflow.json",
+  "input": "bun run cli/main.ts run kernels/demo-guard/workflow.json"
+}

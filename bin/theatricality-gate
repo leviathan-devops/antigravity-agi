@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+AGI_HOME="${AGY_AGI_HOME:-$HOME/.antigravity-agi}"
+exec python3 "${AGI_HOME}/tools/agy-container-test/theatricality_gate.py" "$@"

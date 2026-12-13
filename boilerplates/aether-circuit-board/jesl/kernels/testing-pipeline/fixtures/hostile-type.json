@@ -1,0 +1,15 @@
+{
+  "target": {
+    "kind": "card",
+    "path": "kernels/testing-pipeline/fixtures/hostile-type.json",
+    "entry": "n/a",
+    "card": "kernels/testing-pipeline/fixtures/hostile-type.json",
+    "productionInputs": [
+      { "name": "hostile-type", "vars": { "items": "not-array" }, "expect": "FAIL", "token": "[JESL UNKNOWN-NODE]" }
+    ],
+    "note": "Hostile-type law: this vars file cast AS a card is schema-less, so decode refuses loud with the frozen token [JESL UNKNOWN-NODE] (exit 2 inside L2, kernel exit 1). The token is whatever the REAL refusal carries — documented here, asserted in proof.ts from the L2 stderr bytes, never typed by an agent."
+  },
+  "cmd": "bunx tsc --noEmit && npx vitest run tests/journal.test.ts",
+  "command": "bun run cli/main.ts run kernels/scope-check/workflow.json",
+  "input": "bun run cli/main.ts run kernels/testing-pipeline/fixtures/hostile-type.json"
+}

@@ -19,6 +19,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+import tencentdb_session_agents as _session_agents
+
 CONFIG_PATH = Path(
     os.environ.get("AGY_TDAI_IDENTITY_PATH", "~/.gemini/config/tdai-identity.json")
 ).expanduser()
@@ -89,12 +91,21 @@ def _key(cfg: dict[str, Any]) -> str:
     return val
 
 
-def _identity(cfg: dict[str, Any]) -> dict[str, str]:
-    return {
-        "team_id": cfg["team_id"],
-        "agent_id": cfg["agent_id"],
-        "user_id": cfg["user_id"],
-    }
+def _identity(cfg: dict[str, Any], session_id: str | None = None, *, use_vault: bool = False) -> dict[str, str]:
+    team_id = cfg["team_id"]
+    user_id = cfg["user_id"]
+    vault_id = str(cfg.get("shared_vault_agent_id") or cfg.get("agent_id") or _session_agents.TEAM_SHARED_VAULT_AGENT_ID)
+    sid = (session_id or "").strip()
+    if use_vault or not sid or sid.startswith(("kb-", "csa-", "threads-", "ws-pulse-feed")):
+        return {"team_id": team_id, "agent_id": vault_id, "user_id": user_id}
+    try:
+        cfg_with_key = {**cfg, "_auth_key": _key(cfg)}
+        resolved = _session_agents.resolve_agy_session_agent(cfg_with_key, session_id=sid)
+        if resolved.get("ok") and resolved.get("agent_id"):
+            return {"team_id": team_id, "agent_id": str(resolved["agent_id"]), "user_id": user_id}
+    except Exception as exc:
+        sys.stderr.write(f"[tencentdb_client] _identity session resolve error: {exc}\n")
+    return {"team_id": team_id, "agent_id": vault_id, "user_id": user_id}
 
 
 def _now() -> str:
@@ -159,16 +170,22 @@ def _probe_embed_bridge(timeout: float = 3.0) -> dict[str, Any]:
 
 
 def _load_domain_agents() -> dict[str, str]:
-    if not DOMAIN_CACHE_PATH.is_file():
-        return {}
+    """List live agents strictly inside Antigravity's team (team-adidn0gxzr; zero cross-team bleed)."""
+    agents: dict[str, str] = {}
     try:
-        raw = json.loads(DOMAIN_CACHE_PATH.read_text(encoding="utf-8"))
-        agents = raw.get("agents") if isinstance(raw, dict) and isinstance(raw.get("agents"), dict) else raw
-        if isinstance(agents, dict):
-            return {str(k): str(v) for k, v in agents.items() if isinstance(v, str) and v.strip()}
+        cfg = load_config()
+        team_id = cfg.get("team_id", "")
+        user_id = cfg.get("user_id", "")
+        if team_id and user_id:
+            data = _post("/v3/meta/agent/list", {"team_id": team_id, "owner_user_id": user_id}, timeout=4.0).get("data", {})
+            items = data.get("items") or data.get("agents") or []
+            for item in items:
+                if isinstance(item, dict) and item.get("agent_id"):
+                    name = str(item.get("name") or item["agent_id"]).strip()
+                    agents[name] = str(item["agent_id"]).strip()
     except Exception as exc:
         sys.stderr.write(f"[tencentdb_client] _load_domain_agents: {type(exc).__name__}: {exc}\n")
-    return {}
+    return agents
 
 
 def git_context(cwd: str | None = None) -> dict[str, Any]:
@@ -266,20 +283,25 @@ def recall(
     timeout: float = 12.0,
     domain: str = "",
     include_domains: bool = True,
+    scope: str = "team",
+    session_id: str = "",
 ) -> dict[str, Any]:
     cfg = load_config()
     q = str(query).strip()
     if not q:
         raise TdaiMemoryError("TDAI_QUERY_EMPTY")
     n = max(1, min(int(limit), 50))
-    base = _identity(cfg)
+    use_session_only = (scope or "team").strip().lower() == "session"
+    base = _identity(cfg, session_id=session_id, use_vault=not use_session_only)
     layer_set = {x.lower().strip() for x in layers}
     out: dict[str, Any] = {"query": q, "l0": [], "l1": [], "l2": [], "l3": [], "errors": []}
 
-    domain_map = _load_domain_agents()
+    domain_map = {} if use_session_only else _load_domain_agents()
     target_agents: list[tuple[str, str]] = []
     want_dom = domain.strip()
-    if want_dom:
+    if use_session_only:
+        target_agents.append(("session", base["agent_id"]))
+    elif want_dom:
         if want_dom in domain_map:
             target_agents.append((want_dom, domain_map[want_dom]))
         elif want_dom.startswith("agt-"):
@@ -412,6 +434,8 @@ def _add_messages_batch(
     session_id: str | None = None,
     role: str = "user",
     timeout: float = 12.0,
+    *,
+    use_vault: bool = False,
 ) -> dict[str, Any]:
     cfg = load_config()
     ts = _now()
@@ -422,16 +446,24 @@ def _add_messages_batch(
     ]
     if not msgs:
         return {}
+    sid = (session_id or "").strip() or cfg.get("default_session_id", "antigravity-shared-workspace")
     body = {
-        **_identity(cfg),
-        "session_id": (session_id or "").strip() or cfg.get("default_session_id", "antigravity-shared-workspace"),
+        **_identity(cfg, session_id=sid, use_vault=use_vault),
+        "session_id": sid,
         "messages": msgs,
     }
     return _post("/v3/conversation/add", body, timeout=timeout).get("data", {})
 
 
-def _add_message(content: str, session_id: str | None = None, role: str = "user", timeout: float = 12.0) -> dict[str, Any]:
-    return _add_messages_batch([content], session_id=session_id, role=role, timeout=timeout)
+def _add_message(
+    content: str,
+    session_id: str | None = None,
+    role: str = "user",
+    timeout: float = 12.0,
+    *,
+    use_vault: bool = False,
+) -> dict[str, Any]:
+    return _add_messages_batch([content], session_id=session_id, role=role, timeout=timeout, use_vault=use_vault)
 
 
 def _query_l0_chronological(session_id: str, limit: int = 10, timeout: float = 4.0) -> list[dict[str, Any]]:
@@ -440,7 +472,7 @@ def _query_l0_chronological(session_id: str, limit: int = 10, timeout: float = 4
     try:
         data = _post(
             "/v3/conversation/query",
-            {**_identity(cfg), "session_id": session_id, "limit": max(1, min(limit, 50)), "offset": 0},
+            {**_identity(cfg, session_id=session_id), "session_id": session_id, "limit": max(1, min(limit, 50)), "offset": 0},
             timeout=timeout,
         ).get("data", {})
         return list(data.get("messages") or [])
@@ -460,7 +492,7 @@ def _rotate_working_shelf(shelf_session_id: str, keep: int = 1, timeout: float =
     stale_ids = [str(m.get("id") or "") for m in ordered[keep:] if m.get("id")]
     if stale_ids:
         try:
-            _post("/v3/conversation/delete", {**_identity(cfg), "message_ids": stale_ids}, timeout=timeout)
+            _post("/v3/conversation/delete", {**_identity(cfg, session_id=shelf_session_id), "message_ids": stale_ids}, timeout=timeout)
         except Exception as _exc:
             sys.stderr.write(f"[tencentdb_client] _rotate_working_shelf: {type(_exc).__name__}: {_exc}\n")
 
@@ -1196,7 +1228,7 @@ def latest_l0_records(
 
     # STRICT SESSION ISOLATION FOR CHECKPOINTS:
     # When session_id is supplied for [AGY-CHECKPOINT], NEVER fall back to another session's checkpoint
-    # (prevents EpochSeal / container-testing checkpoints from spilling into a parallel sibling /goal session).
+    # (prevents EpochSeal / container-testing checkpoints from spilling into a parallel project /goal session).
     if prefix == "[AGY-CHECKPOINT]" and sid_want:
         own_items = [it for it in all_items if _extract_record_sid(it) == sid_want]
         own_items.sort(key=_extract_record_ts, reverse=True)

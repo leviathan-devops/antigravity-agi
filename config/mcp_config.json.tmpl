@@ -13,8 +13,10 @@
       "args": ["{{PLUGINS_DIR}}/jarvis-cortex/mcp/threads_mcp_server.py"],
       "env": {
         "AGY_THREADS_DB": "{{AGY_DATA_ROOT}}/threads/store.sqlite",
-        "AGY_THREADS_MIRROR": "{{AGY_DATA_ROOT}}/threads-mirror",
-        "AGY_DATA_ROOT": "{{AGY_DATA_ROOT}}"
+        "AGY_THREADS_MIRROR": "{{AGY_DATA_ROOT}}/threads-mirror/antigravity",
+        "AGY_DATA_ROOT": "{{AGY_DATA_ROOT}}",
+        "THREADS_HARNESS_TAG": "AGY",
+        "THREADS_SYNC_TDAI": "1"
       }
     },
     "semantica-context": {
@@ -38,7 +40,8 @@
       "command": "{{NODE_BIN}}",
       "args": ["{{TOOLS_DIR}}/agy-container-test/mcp-server.mjs"],
       "env": {
-        "AGY_DATA_ROOT": "{{AGY_DATA_ROOT}}"
+        "AGY_DATA_ROOT": "{{AGY_DATA_ROOT}}",
+        "AGY_AGI_HOME": "{{AGY_AGI_HOME}}"
       }
     },
     "agent-computer": {

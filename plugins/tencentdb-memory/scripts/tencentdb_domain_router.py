@@ -32,7 +32,7 @@ import tencentdb_client as tdai_client
 from tencentdb_state_store import open_db, resolve_state_dir as _resolve_state_dir, run_write_tx
 
 CANONICAL_DOMAINS: tuple[dict[str, str], ...] = (
-    {"slug": "agt-visual-app", "desc": "Visual application, canvas IDE, and visual evaluation domain"},
+    
     {"slug": "agt-ag-setup", "desc": "Antigravity harness, plugin engineering, container testing, and platform ops"},
     {"slug": "agt-epoch-seal", "desc": "EpochSeal v6.0 memory OS, Paragon Kernel v2, Hydra bridge, and lifecycle hooks"},
     {"slug": "agt-jarvis-factory", "desc": "Jarvis factory, OMP desks, worker fleets, and orchestration pipelines"},
@@ -125,8 +125,6 @@ def classify_path_to_domain(path_or_text: str) -> str:
         return FALLBACK_DOMAIN
     low = raw.lower()
 
-    if any(k in low for k in ("visual-app", "canvas-ide", "canvas_ide")):
-        return "agt-visual-app"
     if any(k in low for k in ("antigravity-intercom", "intercom_jobs", "bridge_grants", "handover-inbox")):
         return "agt-intercom-board"
     if any(k in low for k in ("epoch-seal", "epochseal", "mimocode-memory-core", "hydra-bridge", "paragon-kernel", "antigravity-swe-core", "hook-cortex")):

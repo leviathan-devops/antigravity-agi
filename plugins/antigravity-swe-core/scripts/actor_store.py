@@ -11,6 +11,7 @@ transactions and strict retention caps:
   - memory_nudges      (telemetry measuring nudges_sent vs writes_within_2_turns for dumb-floor retirement)
 """
 from __future__ import annotations
+import sys
 
 import json
 import os
@@ -75,8 +76,8 @@ def log_hook_error(hook: str, location: str, exc: BaseException | str) -> None:
         line = f"{ts} [{hook}] {location} :: {detail.replace(chr(10), ' ')[:500]}\n"
         with log_path.open("a", encoding="utf-8") as fh:
             fh.write(line)
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[actor_store] log_hook_error: {type(_exc).__name__}: {_exc}\n")
 
 
 def log_gate_event(
@@ -113,8 +114,8 @@ def log_gate_event(
             con.commit()
         finally:
             con.close()
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[actor_store] log_gate_event: {type(_exc).__name__}: {_exc}\n")
 
 VALID_DIAL_MODES = {"OFF", "OBSERVE", "STEER", "FULL", "ANTIVIRUS_HYBRID"}
 DEFAULT_DIAL: dict[str, Any] = {
@@ -243,8 +244,8 @@ def load_dial(dial_path: Path | None = None) -> dict[str, Any]:
             raw = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 out.update(raw)
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[actor_store] load_dial: {type(_exc).__name__}: {_exc}\n")
     env_mode = str(os.environ.get("PARAGON_DIAL") or "").strip().upper()
     if env_mode in VALID_DIAL_MODES:
         out["mode"] = env_mode
@@ -275,8 +276,8 @@ def load_calibration(cal_path: Path | None = None) -> dict[str, Any]:
         data = json.loads(p.read_text(encoding="utf-8"))
         if isinstance(data, dict) and isinstance(data.get("gates"), dict):
             return data
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[actor_store] load_calibration: {type(_exc).__name__}: {_exc}\n")
     return {"schema": "LasmeCalibration.v1", "status": "CALIBRATION_UNARMED", "gates": {}}
 
 
@@ -326,8 +327,8 @@ def save_actor(record: ActorRecord, db_path: Path | None = None) -> None:
     except Exception:
         try:
             con.execute("ROLLBACK")
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[actor_store] save_actor: {type(_exc).__name__}: {_exc}\n")
     finally:
         con.close()
 
@@ -368,8 +369,8 @@ def record_triad(conv_id: str, hook: str, triad: EvidenceTriad, db_path: Path | 
     except Exception:
         try:
             con.execute("ROLLBACK")
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[actor_store] record_triad: {type(_exc).__name__}: {_exc}\n")
     finally:
         con.close()
 
@@ -401,8 +402,8 @@ def mark_warhead_injected(conv_id: str, compaction_epoch: int, card_id: str, db_
     except Exception:
         try:
             con.execute("ROLLBACK")
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[actor_store] mark_warhead_injected: {type(_exc).__name__}: {_exc}\n")
     finally:
         con.close()
 
@@ -416,7 +417,8 @@ def get_cached_judge(cache_key: str, ttl_sec: float = 300.0, db_path: Path | Non
         if time.time() - float(row[1]) > ttl_sec:
             return None
         return json.loads(row[0])
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[actor_store] get_cached_judge: {type(_exc).__name__}: {_exc}\n")
         return None
     finally:
         con.close()
@@ -439,8 +441,8 @@ def set_cached_judge(cache_key: str, response: dict[str, Any], db_path: Path | N
     except Exception:
         try:
             con.execute("ROLLBACK")
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[actor_store] set_cached_judge: {type(_exc).__name__}: {_exc}\n")
     finally:
         con.close()
 
@@ -535,8 +537,8 @@ def save_memory_cursor(conv_id: str, cur: dict[str, Any], db_path: Path | None =
     except Exception:
         try:
             con.execute("ROLLBACK")
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[actor_store] save_memory_cursor: {type(_exc).__name__}: {_exc}\n")
     finally:
         con.close()
 
@@ -571,8 +573,8 @@ def record_memory_nudge(
     except Exception:
         try:
             con.execute("ROLLBACK")
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[actor_store] record_memory_nudge: {type(_exc).__name__}: {_exc}\n")
     finally:
         con.close()
 
@@ -601,7 +603,7 @@ def stamp_nudge_accepted(conv_id: str, actual_verb: str, db_path: Path | None = 
     except Exception:
         try:
             con.execute("ROLLBACK")
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[actor_store] stamp_nudge_accepted: {type(_exc).__name__}: {_exc}\n")
     finally:
         con.close()

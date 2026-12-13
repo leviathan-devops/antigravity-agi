@@ -1,0 +1,93 @@
+{
+  "$schema": "trident-workflow-v1",
+  "meta": {
+    "name": "scope-check",
+    "tier": 1,
+    "description": "Scope-creep guard: refuses when the operation's outputs leave the authorized set (D4 in production)"
+  },
+  "nodes": [
+    {
+      "id": "seed",
+      "type": "gate"
+    },
+    {
+      "id": "scope",
+      "type": "math-eval",
+      "config": {
+        "env": {
+          "outputs": [
+            "src/auth/login.ts",
+            "src/auth/session.ts"
+          ],
+          "authorized": [
+            "src/auth/login.ts",
+            "src/auth/session.ts",
+            "src/api/router.ts"
+          ]
+        },
+        "expr": {
+          "_tag": "subset",
+          "left": {
+            "_tag": "var",
+            "name": "outputs"
+          },
+          "right": {
+            "_tag": "var",
+            "name": "authorized"
+          }
+        }
+      }
+    },
+    {
+      "id": "assert-scope",
+      "type": "gate",
+      "config": {
+        "asserts": [
+          {
+            "path": "$.result",
+            "op": "eq",
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "receipt",
+      "type": "triplet-writer",
+      "config": {
+        "triplet": {
+          "pattern": "scopecheck.enforced",
+          "state": "PASS",
+          "anchor": "scope-check:d4-native"
+        }
+      }
+    },
+    {
+      "id": "sink",
+      "type": "journal-sink"
+    }
+  ],
+  "edges": [
+    {
+      "from": "seed",
+      "to": "scope",
+      "via": "seed"
+    },
+    {
+      "from": "scope",
+      "to": "assert-scope",
+      "via": "result"
+    },
+    {
+      "from": "assert-scope",
+      "to": "receipt",
+      "via": "gate"
+    },
+    {
+      "from": "receipt",
+      "to": "sink",
+      "via": "data"
+    }
+  ],
+  "vars": {}
+}

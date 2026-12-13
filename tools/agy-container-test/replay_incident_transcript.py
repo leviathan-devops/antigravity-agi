@@ -2,7 +2,7 @@
 """Track A — Verbatim Host Incident Replay Runner (<2s).
 
 Replays raw verbatim tool-call payloads captured from real failed host sessions
-(e.g., example-project f602c583) directly through a standalone plugin's hooks.json entrypoints
+(e.g., DomainApp f602c583) directly through a standalone plugin's hooks.json entrypoints
 inside an isolated temp HOME, proving exact DENY/ALLOW/CONTINUE verdicts without
 cooperative LLM roleplay.
 """
@@ -46,8 +46,8 @@ def run_replay(plugin_dir: Path, fixture_path: Path) -> tuple[bool, list[dict[st
         tmp = Path(td)
         home = tmp / "home"
         (home / ".gemini/config/state").mkdir(parents=True, exist_ok=True)
-        (home / ".gemini/config/plugins/canvas-app").mkdir(parents=True, exist_ok=True)
-        (home / ".gemini/config/plugins/canvas-app/plugin.json").write_text('{"name":"canvas-app"}\n', encoding="utf-8")
+        (home / ".gemini/config/plugins/chart_viewer").mkdir(parents=True, exist_ok=True)
+        (home / ".gemini/config/plugins/chart_viewer/plugin.json").write_text('{"name":"chart_viewer"}\n', encoding="utf-8")
 
         env = dict(os.environ)
         env["HOME"] = str(home)

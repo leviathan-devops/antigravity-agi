@@ -1,0 +1,16 @@
+{
+  "target": {
+    "kind": "node",
+    "path": "core/journal.ts",
+    "entry": "verifyChain",
+    "focusedTest": "tests/journal.test.ts",
+    "card": "kernels/demo-guard/workflow.json",
+    "productionInputs": [
+      { "name": "hostile-empty", "vars": { "items": [] }, "expect": "PASS", "value": 0 }
+    ],
+    "note": "Vacuous-input law: the L2 command casts demo-guard with an EMPTY vars file (echo '{}'), proving empty collections pass through the pipeline without choking. Exit 0 expected."
+  },
+  "cmd": "bunx tsc --noEmit && npx vitest run tests/journal.test.ts",
+  "command": "bun run cli/main.ts run kernels/scope-check/workflow.json",
+  "input": "echo '{}' > /tmp/est-empty-vars.json && bun run cli/main.ts run kernels/demo-guard/workflow.json --in /tmp/est-empty-vars.json"
+}

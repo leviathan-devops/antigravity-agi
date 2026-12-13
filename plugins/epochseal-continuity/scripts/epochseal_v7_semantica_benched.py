@@ -155,8 +155,8 @@ def call_semantica_server_handler(handler_name: str, args_payload: dict[str, Any
     if out:
         try:
             return json.loads(out.splitlines()[-1])
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[epochseal_v7_semantica_benched] call_semantica_server_handler: {type(_exc).__name__}: {_exc}\n")
     return {
         "ok": False,
         "code": "SEMANTICA_SERVER_CALL_FAILED",

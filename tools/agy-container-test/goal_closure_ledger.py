@@ -932,6 +932,87 @@ def verify_hotseat_receipt(
     }
 
 
+# ── LOCK 20: Reject-Only Mechanical Theatricality Gate Receipt Verification ──
+THEATRICALITY_RECEIPT_SCHEMA = "agy.theatricality-gate-receipt.v1"
+
+
+def sign_theatricality_receipt(receipt: dict[str, Any], key_path: Path | None = None) -> str:
+    body = {k: v for k, v in receipt.items() if k != "hmac_sig"}
+    digest = hmac.new(_signing_key(key_path), _canonical_json(body), hashlib.sha256).hexdigest()
+    return f"tg1:{digest}"
+
+
+def verify_theatricality_receipt(
+    receipt_path: str | Path,
+    *,
+    expected_tree_sha: str = "",
+    require_key2: bool = True,
+    key_path: Path | None = None,
+) -> dict[str, Any]:
+    """Verify tg1: HMAC signature, live tree_sha256, Graphify build, Key-2 execution, and ZERO rejections."""
+    rp = Path(receipt_path).expanduser().resolve()
+    if not rp.is_file():
+        return {"ok": False, "code": "THEATRICALITY_RECEIPT_MISSING", "detail": str(rp)}
+    try:
+        data = json.loads(rp.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return {"ok": False, "code": "THEATRICALITY_RECEIPT_CORRUPT", "detail": str(exc)}
+    if not isinstance(data, dict) or data.get("schema") != THEATRICALITY_RECEIPT_SCHEMA:
+        return {
+            "ok": False,
+            "code": "THEATRICALITY_RECEIPT_BAD_SCHEMA",
+            "detail": str(data.get("schema") if isinstance(data, dict) else type(data)),
+        }
+
+    sig = str(data.get("hmac_sig") or "")
+    if not sig.startswith("tg1:"):
+        return {"ok": False, "code": "THEATRICALITY_RECEIPT_UNSIGNED", "detail": "Missing tg1: HMAC signature"}
+    expected_sig = sign_theatricality_receipt(data, key_path=key_path)
+    if not hmac.compare_digest(sig, expected_sig):
+        return {"ok": False, "code": "THEATRICALITY_RECEIPT_TAMPERED", "detail": "HMAC mismatch on theatricality receipt"}
+
+    verdict = str(data.get("verdict") or "")
+    rejections = data.get("rejections") if isinstance(data.get("rejections"), list) else []
+    if verdict != "ZERO_REJECTIONS_DETECTED" or len(rejections) > 0:
+        return {
+            "ok": False,
+            "code": "THEATRICALITY_REJECTIONS_PRESENT",
+            "verdict": verdict,
+            "rejection_count": len(rejections),
+            "rules": sorted({str(r.get("rule") or "") for r in rejections if isinstance(r, dict)}),
+        }
+
+    r_sha = str(data.get("tree_sha256") or "")
+    if expected_tree_sha and r_sha != expected_tree_sha:
+        return {
+            "ok": False,
+            "code": "THEATRICALITY_RECEIPT_TREE_SHA_MISMATCH",
+            "detail": f"receipt={r_sha[:16]} != live={expected_tree_sha[:16]}",
+        }
+
+    g_nodes = int(((data.get("graphify") or {}).get("nodes")) or 0)
+    if g_nodes <= 0:
+        return {"ok": False, "code": "THEATRICALITY_GRAPHIFY_MISSING", "detail": "Graphify base graph has 0 nodes"}
+
+    k2_status = str(((data.get("key2") or {}).get("status")) or "")
+    if require_key2 and k2_status != "ZERO_CONTRADICTIONS":
+        return {
+            "ok": False,
+            "code": "THEATRICALITY_KEY2_REQUIRED",
+            "detail": f"Key-2 System One judge status={k2_status!r} (must execute live grounded Key-2 with ZERO_CONTRADICTIONS)",
+        }
+
+    return {
+        "ok": True,
+        "code": "ZERO_REJECTIONS_DETECTED",
+        "receipt_sha256": hashlib.sha256(rp.read_bytes()).hexdigest()[:16],
+        "tree_sha256": r_sha,
+        "graphify_nodes": g_nodes,
+        "key2_status": k2_status,
+        "rejection_count": 0,
+    }
+
+
 def check_git_clean(repo_roots: list[str | Path], allow_untracked: bool = False) -> dict[str, Any]:
     dirty: dict[str, list[str]] = {}
     for rr in repo_roots:
@@ -987,6 +1068,11 @@ def _cli_main() -> None:
     p_hs.add_argument("--min-deploy-ts", type=float, default=0.0)
     p_hs.add_argument("--require-dual-actor", action="store_true")
 
+    p_tg = sub.add_parser("verify-theatricality-receipt")
+    p_tg.add_argument("--receipt", required=True)
+    p_tg.add_argument("--expected-tree-sha", default="")
+    p_tg.add_argument("--allow-key1-only", action="store_true")
+
     args = ap.parse_args()
     if args.cmd == "check-reachability":
         op = {x.strip() for x in args.operator_only.split(",") if x.strip()}
@@ -1012,6 +1098,12 @@ def _cli_main() -> None:
             expected_tree_sha=args.expected_tree_sha,
             min_deploy_ts=args.min_deploy_ts,
             require_dual_actor=args.require_dual_actor,
+        )
+    elif args.cmd == "verify-theatricality-receipt":
+        res = verify_theatricality_receipt(
+            args.receipt,
+            expected_tree_sha=args.expected_tree_sha,
+            require_key2=not bool(args.allow_key1_only),
         )
     else:
         res = check_git_clean(args.repo)

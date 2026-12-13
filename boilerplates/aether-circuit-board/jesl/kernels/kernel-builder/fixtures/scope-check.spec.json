@@ -1,0 +1,68 @@
+{
+  "expectedCount": 1,
+  "kernels": [
+    {
+      "name": "scope-check",
+      "kind": "tier1-machine",
+      "tier": 1,
+      "caps": ["Shell", "Fs"],
+      "description": "Scope-creep guard: refuses when operation outputs leave the authorized set.",
+      "blueprint": {
+        "name": "scope-check",
+        "description": "Scope-creep guard: refuses when the operation's outputs leave the authorized set (D4 in production)",
+        "nodes": [
+          { "id": "seed", "kind": "gate" },
+          {
+            "id": "scope",
+            "kind": "math-eval",
+            "config": {
+              "env": {
+                "outputs": ["src/auth/login.ts", "src/auth/session.ts"],
+                "authorized": ["src/auth/login.ts", "src/auth/session.ts", "src/api/router.ts"]
+              },
+              "expr": {
+                "_tag": "subset",
+                "left": { "_tag": "var", "name": "outputs" },
+                "right": { "_tag": "var", "name": "authorized" }
+              }
+            }
+          },
+          {
+            "id": "assert-scope",
+            "kind": "gate",
+            "config": { "asserts": [{ "path": "$.result", "op": "eq", "value": true }] }
+          },
+          {
+            "id": "receipt",
+            "kind": "triplet-writer",
+            "config": {
+              "triplet": { "pattern": "scopecheck.enforced", "state": "PASS", "anchor": "scope-check:d4-native" }
+            }
+          },
+          { "id": "sink", "kind": "journal-sink" }
+        ],
+        "edges": [
+          { "from": "seed", "to": "scope", "via": "seed" },
+          { "from": "scope", "to": "assert-scope", "via": "result" },
+          { "from": "assert-scope", "to": "receipt", "via": "gate" },
+          { "from": "receipt", "to": "sink", "via": "data" }
+        ],
+        "fixtures": {
+          "golden": { "vars": { "note": "in-scope outputs" }, "expect": "PASS" }
+        },
+        "skill": {
+          "trigger": "/scope-check",
+          "inputs": "config.env.outputs / authorized | string arrays | yes | outputs vs allow-list",
+          "outputs": "scope | boolean | subset verdict",
+          "when": "Before shipping any change set: prove every output stays inside authorized scope."
+        }
+      },
+      "skill": {
+        "trigger": "/scope-check",
+        "inputs": "outputs, authorized",
+        "outputs": "triplet + journal",
+        "when": "scope gate before ship"
+      }
+    }
+  ]
+}

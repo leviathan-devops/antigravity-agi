@@ -1,0 +1,240 @@
+{
+  "$schema": "trident-workflow-v1",
+  "meta": {
+    "name": "aether-cb-ref",
+    "tier": 1,
+    "description": "AETHER-CB-REF sheet 1 datapath: K1 → MPSE gate → K2 → board gate → journal"
+  },
+  "vars": {},
+  "nodes": [
+    {
+      "id": "XK1",
+      "type": "workflow-machine",
+      "config": {
+        "workflow": {
+          "$schema": "trident-workflow-v1",
+          "meta": {
+            "name": "scope-check",
+            "tier": 1,
+            "description": "Scope-creep guard: refuses when the operation's outputs leave the authorized set (D4 in production)"
+          },
+          "nodes": [
+            {
+              "id": "seed",
+              "type": "gate"
+            },
+            {
+              "id": "scope",
+              "type": "math-eval",
+              "config": {
+                "env": {
+                  "outputs": [
+                    "src/auth/login.ts",
+                    "src/auth/session.ts"
+                  ],
+                  "authorized": [
+                    "src/auth/login.ts",
+                    "src/auth/session.ts",
+                    "src/api/router.ts"
+                  ]
+                },
+                "expr": {
+                  "_tag": "subset",
+                  "left": {
+                    "_tag": "var",
+                    "name": "outputs"
+                  },
+                  "right": {
+                    "_tag": "var",
+                    "name": "authorized"
+                  }
+                }
+              }
+            },
+            {
+              "id": "assert-scope",
+              "type": "gate",
+              "config": {
+                "asserts": [
+                  {
+                    "path": "$.result",
+                    "op": "eq",
+                    "value": true
+                  }
+                ]
+              }
+            },
+            {
+              "id": "receipt",
+              "type": "triplet-writer",
+              "config": {
+                "triplet": {
+                  "pattern": "scopecheck.enforced",
+                  "state": "PASS",
+                  "anchor": "scope-check:d4-native"
+                }
+              }
+            },
+            {
+              "id": "sink",
+              "type": "journal-sink"
+            }
+          ],
+          "edges": [
+            {
+              "from": "seed",
+              "to": "scope",
+              "via": "seed"
+            },
+            {
+              "from": "scope",
+              "to": "assert-scope",
+              "via": "result"
+            },
+            {
+              "from": "assert-scope",
+              "to": "receipt",
+              "via": "gate"
+            },
+            {
+              "from": "receipt",
+              "to": "sink",
+              "via": "data"
+            }
+          ],
+          "vars": {}
+        }
+      }
+    },
+    {
+      "id": "U7",
+      "type": "mpse-discharge",
+      "config": {
+        "cards": [
+          {
+            "id": "OR-K1",
+            "expected": "PASS"
+          }
+        ]
+      }
+    },
+    {
+      "id": "XK2",
+      "type": "workflow-machine",
+      "config": {
+        "workflow": {
+          "$schema": "trident-workflow-v1",
+          "meta": {
+            "name": "event-bus",
+            "tier": 1,
+            "description": "LASME backplane: admit a typed event, write a bus triplet, seal the journal.",
+            "kernelKind": "tier1-machine",
+            "caps": [
+              "Shell",
+              "Fs"
+            ]
+          },
+          "nodes": [
+            {
+              "id": "seed",
+              "type": "gate"
+            },
+            {
+              "id": "receipt",
+              "type": "triplet-writer",
+              "config": {
+                "triplet": {
+                  "pattern": "bus.event.admitted",
+                  "state": "PASS",
+                  "anchor": "event-bus:1"
+                }
+              }
+            },
+            {
+              "id": "sink",
+              "type": "journal-sink"
+            }
+          ],
+          "edges": [
+            {
+              "from": "seed",
+              "to": "receipt",
+              "via": "seed"
+            },
+            {
+              "from": "receipt",
+              "to": "sink",
+              "via": "data"
+            }
+          ],
+          "vars": {
+            "event": "bash.tool.after"
+          }
+        },
+        "vars": {
+          "event": "board.k1.discharged"
+        }
+      }
+    },
+    {
+      "id": "U8",
+      "type": "gate",
+      "config": {
+        "asserts": [
+          {
+            "path": "report.pass",
+            "op": "eq",
+            "value": 1
+          },
+          {
+            "path": "report.fail",
+            "op": "eq",
+            "value": 0
+          },
+          {
+            "path": "report.contradict",
+            "op": "eq",
+            "value": 0
+          },
+          {
+            "path": "summary.results.sink.verdict",
+            "op": "eq",
+            "value": "PASS"
+          }
+        ]
+      }
+    },
+    {
+      "id": "U9",
+      "type": "journal-sink",
+      "config": {}
+    }
+  ],
+  "edges": [
+    {
+      "from": "XK1",
+      "to": "U7",
+      "via": "verdict"
+    },
+    {
+      "from": "U7",
+      "to": "XK2",
+      "via": "report"
+    },
+    {
+      "from": "U7",
+      "to": "U8",
+      "via": "report"
+    },
+    {
+      "from": "XK2",
+      "to": "U8",
+      "via": "summary"
+    },
+    {
+      "from": "U8",
+      "to": "U9",
+      "via": "gate.U8"
+    }
+  ]
+}

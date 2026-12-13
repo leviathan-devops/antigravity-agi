@@ -513,6 +513,26 @@ function threadSpotlightMap() {
   return { sel, rel };
 }
 
+function renderHarnessBadge(tag, explicit = true) {
+  const clean = String(tag || '').trim().toUpperCase();
+  if (!clean) return '';
+  const slug = clean.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const tone =
+    slug === 'agy' || slug === 'antigravity'
+      ? 'hw-agy'
+      : slug === 'omp' || slug === 'orca'
+        ? 'hw-omp'
+        : slug === 'mimo' || slug === 'mimocode'
+          ? 'hw-mimo'
+          : slug === 'opencode'
+            ? 'hw-opencode'
+            : 'hw-other';
+  const title = explicit
+    ? `Harness watermark: (${clean}) stamped on write`
+    : `Harness origin: ${clean} (pre-watermark legacy entry)`;
+  return `<span class="hw-badge ${tone}${explicit ? '' : ' hw-inferred'}" title="${esc(title)}">(${esc(clean)})</span>`;
+}
+
 function renderGraphBridgeBar(bridges, compact = true) {
   if (!bridges || !bridges.length) return '';
   const chips = bridges
@@ -596,6 +616,7 @@ function renderThreads() {
               <div class="kcard-desc">${esc(t.purpose || 'No purpose recorded')}</div>
               <div class="kcard-meta">
                 ${dirBadge}
+                ${(t.harnesses || []).map((h) => renderHarnessBadge(h, true)).join('')}
                 <span class="tag">${esc(t.workspace)}</span>
                 <span class="tag">${t.entryCount} entries</span>
                 ${t.microCount ? `<span class="tag">${t.microCount} micro</span>` : ''}
@@ -672,7 +693,7 @@ function renderThreadInspector(resetScroll = true) {
             (e) => `
           <div class="entry-card">
             <div class="entry-head">
-              <span>${esc(e.title || 'Entry')}</span>
+              <span class="entry-title-wrap">${renderHarnessBadge(e.harness, e.harnessExplicit !== false)}<span>${esc(e.title || 'Entry')}</span></span>
               <span class="entry-ts">${esc(e.ts || '')}</span>
             </div>
             ${e.tags ? `<div class="kcard-meta" style="margin-bottom:8px">${String(e.tags).split(',').map((t) => `<span class="tag">${esc(t.trim())}</span>`).join('')}</div>` : ''}
@@ -693,7 +714,7 @@ function renderThreadInspector(resetScroll = true) {
               (e) => `
             <div class="entry-card">
               <div class="entry-head">
-                <span>${esc(e.title || 'Entry')}</span>
+                <span class="entry-title-wrap">${renderHarnessBadge(e.harness, e.harnessExplicit !== false)}<span>${esc(e.title || 'Entry')}</span></span>
                 <span class="entry-ts">${esc(e.ts || '')}</span>
               </div>
               <div class="entry-content">${renderMarkdown((e.body || '').slice(0, 2200))}</div>

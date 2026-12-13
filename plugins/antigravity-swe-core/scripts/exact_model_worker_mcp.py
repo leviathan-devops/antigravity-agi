@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -33,6 +34,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from acp_client import run_acp_prompt_session  # noqa: E402
 from temporal_ticket_fsm import (  # noqa: E402
     finalize_ticket_launch,
     get_ticket,
@@ -70,8 +72,19 @@ def _find_child_transcript(
     stderr_text: str,
     started_at: float,
     marker: str = "",
+    session_id: str = "",
 ) -> tuple[str, Path | None]:
-    """Locate detached `agy` CLI child conversation ID & transcript.jsonl inside ~/.gemini/antigravity-cli/brain/."""
+    """Locate `agy acp` child conversation ID & transcript.jsonl inside ~/.gemini/antigravity-cli/brain/."""
+    # 0. Exact ACP session_id match (returned directly by `session/new`)
+    sid = (session_id or "").strip()
+    if sid:
+        for _ in range(10):
+            for root in (CLI_BRAIN_ROOT, DESKTOP_BRAIN_ROOT):
+                tr = root / sid / ".system_generated" / "logs" / "transcript.jsonl"
+                if tr.is_file():
+                    return sid, tr
+            time.sleep(0.1)
+
     # 1. Exact prompt-marker match (100% deterministic even with concurrent sibling subagents / sessions!)
     if marker:
         marker_cand: tuple[float, str, Path] | None = None
@@ -93,7 +106,8 @@ def _find_child_transcript(
                     if marker in head:
                         if marker_cand is None or mtime > marker_cand[0]:
                             marker_cand = (mtime, child.name, tr)
-                except Exception:
+                except Exception as exc:
+                    sys.stderr.write(f"[exact_model_worker_mcp] transcript read error {tr}: {exc}\n")
                     continue
         if marker_cand is not None:
             return marker_cand[1], marker_cand[2]
@@ -218,29 +232,27 @@ def exact_model_worker_spawn(
     run_id = uuid.uuid4().hex[:10]
     run_marker = f"ticket={tid} | run={run_id}"
     worker_prompt = f"[EXACT_MODEL_WORKER | {run_marker} | role={role}]\n{prompt}"
-    cmd = [agy_bin, "--model", target_model, "--effort", target_effort, "--print", worker_prompt]
-    cwd = workspace if (workspace and Path(workspace).is_dir()) else None
+    cwd = workspace if (workspace and Path(workspace).is_dir()) else os.getcwd()
+    resolved_bin = shutil.which(agy_bin) if "/" not in str(agy_bin) else (str(agy_bin) if Path(str(agy_bin)).is_file() else None)
+    if not resolved_bin:
+        rollback = finalize_ticket_launch(tid, "", spawn_ok=False, db_path=db_path)
+        return {
+            "ok": False,
+            "code": "WORKER_SPAWN_FAILED_ROLLBACK",
+            "ticket_id": tid,
+            "rollback": rollback,
+            "detail": f"Executable not found: {agy_bin}",
+        }
 
     if async_launch:
-        import shutil
-
-        resolved_bin = shutil.which(agy_bin) if "/" not in str(agy_bin) else (str(agy_bin) if Path(str(agy_bin)).is_file() else None)
-        if not resolved_bin:
-            rollback = finalize_ticket_launch(tid, "", spawn_ok=False, db_path=db_path)
-            return {
-                "ok": False,
-                "code": "WORKER_SPAWN_FAILED_ROLLBACK",
-                "ticket_id": tid,
-                "rollback": rollback,
-                "detail": f"Executable not found: {agy_bin}",
-            }
         log_dir = Path(os.environ.get("AGY_STATE_DIR", str(Path.home() / ".gemini/config/state"))).expanduser() / "exact-workers"
         log_dir.mkdir(parents=True, exist_ok=True)
         log_path = log_dir / f"{run_id}.log"
         result_path = log_dir / f"{run_id}.result.json"
         job_path = log_dir / f"{run_id}.job.json"
         job_payload = {
-            "cmd": cmd,
+            "agy_bin": resolved_bin,
+            "worker_prompt": worker_prompt,
             "cwd": cwd,
             "log_path": str(log_path),
             "result_path": str(result_path),
@@ -249,6 +261,7 @@ def exact_model_worker_spawn(
             "task_id": task_id,
             "memory_root": str(memory_root) if memory_root else "",
             "target_model": target_model,
+            "target_effort": target_effort,
             "run_id": run_id,
             "run_marker": run_marker,
             "before_dirs": sorted(before_dirs),
@@ -270,8 +283,8 @@ def exact_model_worker_spawn(
         except Exception as exc:
             try:
                 job_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+            except OSError as uexc:
+                sys.stderr.write(f"[exact_model_worker_mcp] job_path unlink error: {uexc}\n")
             rollback = finalize_ticket_launch(tid, "", spawn_ok=False, db_path=db_path)
             return {
                 "ok": False,
@@ -295,29 +308,24 @@ def exact_model_worker_spawn(
             "non_blocking": True,
         }
 
-    try:
-        proc = subprocess.run(
-            cmd,
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            timeout=max(10, int(timeout_sec)),
-        )
-    except Exception as exc:
-        rollback = finalize_ticket_launch(tid, "", spawn_ok=False, db_path=db_path)
-        return {
-            "ok": False,
-            "code": "WORKER_SPAWN_FAILED_ROLLBACK",
-            "ticket_id": tid,
-            "rollback": rollback,
-            "detail": f"{type(exc).__name__}: {exc}",
-        }
-
+    acp_res = run_acp_prompt_session(
+        agy_bin=resolved_bin,
+        prompt=worker_prompt,
+        cwd=cwd,
+        model_id=target_model,
+        env_overrides={"AGY_DISABLE_HOOKS": "1"},
+        timeout_sec=max(10, int(timeout_sec)),
+    )
     child_conv_id, transcript_path = _find_child_transcript(
-        before_dirs, proc.stdout, proc.stderr, started_at, marker=run_marker
+        before_dirs,
+        acp_res["stdout"],
+        acp_res["stderr"],
+        started_at,
+        marker=run_marker,
+        session_id=acp_res["session_id"],
     )
     verified_model = read_latest_planner_model(transcript_path) if transcript_path else ""
-    spawn_ok = proc.returncode == 0
+    spawn_ok = bool(acp_res["ok"]) and acp_res["returncode"] == 0
 
     if not spawn_ok:
         rollback = finalize_ticket_launch(tid, child_conv_id, spawn_ok=False, db_path=db_path)
@@ -325,12 +333,12 @@ def exact_model_worker_spawn(
             "ok": False,
             "code": "WORKER_NONZERO_EXIT_ROLLBACK",
             "ticket_id": tid,
-            "exit_code": proc.returncode,
+            "exit_code": acp_res["returncode"],
             "child_conv_id": child_conv_id,
             "verified_model": verified_model,
             "rollback": rollback,
-            "stderr": (proc.stderr or "")[:800],
-            "stdout": (proc.stdout or "")[:800],
+            "stderr": (acp_res["stderr"] or acp_res["error"] or "")[:800],
+            "stdout": (acp_res["stdout"] or "")[:800],
         }
 
     progress_check = _run_subagent_progress_check(row["conv_id"], task_id, memory_root=memory_root)
@@ -376,8 +384,8 @@ def exact_model_worker_spawn(
         "transcript_path": str(transcript_path) if transcript_path else "",
         "progress_check": progress_check,
         "ticket_settlement": settled,
-        "exit_code": proc.returncode,
-        "output_preview": (proc.stdout or "")[:2000],
+        "exit_code": acp_res["returncode"],
+        "output_preview": (acp_res["stdout"] or "")[:2000],
     }
 
 
@@ -447,28 +455,38 @@ def hydra_primary_session_spawn(
 
     before_dirs = _snapshot_brain_dirs()
     started_at = time.time()
-    cmd = [agy_bin, "--model", resolved_model, "--effort", resolved_effort, "--print", composed_prompt]
-    cwd = workspace if (workspace and Path(workspace).is_dir()) else None
-
-    try:
-        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=max(10, int(timeout_sec)))
-    except Exception as exc:
+    cwd = workspace if (workspace and Path(workspace).is_dir()) else os.getcwd()
+    resolved_bin = shutil.which(agy_bin) if "/" not in str(agy_bin) else (str(agy_bin) if Path(str(agy_bin)).is_file() else None)
+    if not resolved_bin:
         if locked_ticket and tid:
             finalize_ticket_launch(tid, "", spawn_ok=False, db_path=db_path)
-        return {"ok": False, "code": "HYDRA_PRIMARY_SPAWN_ERROR", "detail": f"{type(exc).__name__}: {exc}"}
+        return {"ok": False, "code": "HYDRA_PRIMARY_SPAWN_ERROR", "detail": f"Executable not found: {agy_bin}"}
 
+    acp_res = run_acp_prompt_session(
+        agy_bin=resolved_bin,
+        prompt=composed_prompt,
+        cwd=cwd,
+        model_id=resolved_model,
+        timeout_sec=max(10, int(timeout_sec)),
+    )
     child_conv_id, transcript_path = _find_child_transcript(
-        before_dirs, proc.stdout, proc.stderr, started_at, marker=run_marker
+        before_dirs,
+        acp_res["stdout"],
+        acp_res["stderr"],
+        started_at,
+        marker=run_marker,
+        session_id=acp_res["session_id"],
     )
     verified_model = read_latest_planner_model(transcript_path) if transcript_path else ""
+    ok_run = bool(acp_res["ok"]) and acp_res["returncode"] == 0
     settled = None
     if locked_ticket and tid:
         settled = finalize_ticket_launch(
-            tid, child_conv_id or f"hydra-{int(started_at)}", spawn_ok=(proc.returncode == 0), db_path=db_path
+            tid, child_conv_id or f"hydra-{int(started_at)}", spawn_ok=ok_run, db_path=db_path
         )
     return {
-        "ok": proc.returncode == 0,
-        "code": "HYDRA_PRIMARY_SESSION_COMPLETED" if proc.returncode == 0 else "HYDRA_PRIMARY_SESSION_FAILED",
+        "ok": ok_run,
+        "code": "HYDRA_PRIMARY_SESSION_COMPLETED" if ok_run else "HYDRA_PRIMARY_SESSION_FAILED",
         "role": role,
         "target_model": resolved_model,
         "target_effort": resolved_effort,
@@ -477,8 +495,8 @@ def hydra_primary_session_spawn(
         "transcript_path": str(transcript_path) if transcript_path else "",
         "handover_hydrated": bool(handover_block),
         "ticket_settlement": settled,
-        "exit_code": proc.returncode,
-        "output_preview": (proc.stdout or "")[:2000],
+        "exit_code": acp_res["returncode"],
+        "output_preview": (acp_res["stdout"] or acp_res["error"] or "")[:2000],
     }
 
 
@@ -604,14 +622,15 @@ def _handle_rpc(msg: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _run_async_settler(job_path_str: str) -> int:
-    """Detached settler subprocess for `async_launch=True`: survives parent MCP stdio EOF, runs the child,
-    closes log FD safely, verifies child model + subagent progress, and atomically settles the ticket."""
+    """Detached settler subprocess for `async_launch=True`: survives parent MCP stdio EOF, runs the ACP child,
+    writes log safely, verifies child model + subagent progress, and atomically settles the ticket."""
     job_path = Path(job_path_str)
     if not job_path.is_file():
         return 1
     try:
         job = json.loads(job_path.read_text(encoding="utf-8"))
-    except Exception:
+    except Exception as exc:
+        sys.stderr.write(f"[exact_model_worker_mcp] async settler job read error: {exc}\n")
         return 1
 
     tid = str(job.get("ticket_id") or "")
@@ -625,54 +644,41 @@ def _run_async_settler(job_path_str: str) -> int:
     before_dirs = set(job.get("before_dirs") or [])
     started_at = float(job.get("started_at") or time.time())
     timeout_sec = max(10, int(job.get("timeout_sec") or 900))
-    cmd = list(job.get("cmd") or [])
-    cwd = job.get("cwd") or None
+    agy_bin = str(job.get("agy_bin") or "agy")
+    worker_prompt = str(job.get("worker_prompt") or "")
+    cwd = str(job.get("cwd") or os.getcwd())
     log_path = Path(str(job.get("log_path") or ""))
     result_path = Path(str(job.get("result_path") or ""))
 
-    rc = -1
-    spawn_err = ""
-    log_fh = None
+    acp_res = run_acp_prompt_session(
+        agy_bin=agy_bin,
+        prompt=worker_prompt,
+        cwd=cwd,
+        model_id=target_model,
+        env_overrides={"AGY_DISABLE_HOOKS": "1"},
+        timeout_sec=timeout_sec,
+    )
+    rc = int(acp_res["returncode"])
+    spawn_err = str(acp_res["error"] or "")
+    log_txt = (acp_res["stdout"] or "") + ("\n[STDERR]\n" + acp_res["stderr"] if acp_res["stderr"] else "")
     try:
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        log_fh = log_path.open("w", encoding="utf-8")
-        proc = subprocess.Popen(
-            cmd,
-            cwd=cwd,
-            stdout=log_fh,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            text=True,
-        )
-        try:
-            rc = proc.wait(timeout=timeout_sec)
-        except Exception as exc:
-            spawn_err = f"{type(exc).__name__}: {exc}"
-            try:
-                proc.kill()
-                proc.wait(timeout=5)
-            except Exception:
-                pass
-            rc = -1
+        log_path.write_text(log_txt or spawn_err, encoding="utf-8")
     except Exception as exc:
-        spawn_err = f"{type(exc).__name__}: {exc}"
-        rc = -1
-    finally:
-        if log_fh is not None:
-            try:
-                log_fh.close()
-            except Exception:
-                pass
+        sys.stderr.write(f"[exact_model_worker_mcp] async settler log write error: {exc}\n")
 
-    try:
-        log_txt = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
-    except Exception:
-        log_txt = ""
-    c_id, tr_p = _find_child_transcript(before_dirs, log_txt, "", started_at, marker=run_marker)
+    c_id, tr_p = _find_child_transcript(
+        before_dirs,
+        acp_res["stdout"],
+        acp_res["stderr"],
+        started_at,
+        marker=run_marker,
+        session_id=acp_res["session_id"],
+    )
     v_mod = read_latest_planner_model(tr_p) if tr_p else ""
-    progress_check = _run_subagent_progress_check(conv_id, task_id, memory_root=memory_root) if rc == 0 else None
+    progress_check = _run_subagent_progress_check(conv_id, task_id, memory_root=str(memory_root or "")) if rc == 0 else None
     model_matches = bool(v_mod) and (normalize_model_id(v_mod) == target_model)
-    ok_fin = (rc == 0) and model_matches
+    ok_fin = bool(acp_res["ok"]) and (rc == 0) and model_matches
     settlement: dict[str, Any] = {}
     try:
         if db_path is None or db_path.parent.exists():
@@ -700,12 +706,12 @@ def _run_async_settler(job_path_str: str) -> int:
                 ),
                 encoding="utf-8",
             )
-    except Exception:
-        pass
+    except Exception as exc:
+        sys.stderr.write(f"[exact_model_worker_mcp] async settler result write error: {exc}\n")
     try:
         job_path.unlink(missing_ok=True)
-    except OSError:
-        pass
+    except OSError as exc:
+        sys.stderr.write(f"[exact_model_worker_mcp] async settler job unlink error: {exc}\n")
     return 0 if ok_fin else 1
 
 
@@ -718,7 +724,8 @@ def main() -> int:
             continue
         try:
             msg = json.loads(line)
-        except Exception:
+        except Exception as exc:
+            sys.stderr.write(f"[exact_model_worker_mcp] malformed JSON-RPC stdin: {exc}\n")
             continue
         resp = _handle_rpc(msg)
         if resp is not None:

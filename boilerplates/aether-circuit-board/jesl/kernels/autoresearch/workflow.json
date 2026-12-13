@@ -1,0 +1,150 @@
+{
+  "$schema": "trident-workflow-v1",
+  "meta": {
+    "name": "autoresearch",
+    "tier": 2,
+    "description": "Parallel desks to LLM synthesis to mechanical verify to evidence triplets. Born by the Master Kernel.",
+    "kernelKind": "tier2-llm",
+    "caps": [
+      "Shell",
+      "Fs",
+      "Llm"
+    ],
+    "driver": "research-live"
+  },
+  "nodes": [
+    {
+      "id": "seed",
+      "type": "gate",
+      "config": {
+        "asserts": [
+          {
+            "path": "$.question",
+            "op": "matches",
+            "value": ".+"
+          }
+        ]
+      }
+    },
+    {
+      "id": "desk-context",
+      "type": "pipeline",
+      "config": {}
+    },
+    {
+      "id": "desk-evidence",
+      "type": "pipeline",
+      "config": {}
+    },
+    {
+      "id": "desk-architecture",
+      "type": "pipeline",
+      "config": {}
+    },
+    {
+      "id": "synthesis",
+      "type": "prompt",
+      "config": {
+        "mode": "llm",
+        "system": "You are the Autoresearch synthesis desk. Emit JSON only. Grammar: {answer:string, xrefs:string[], open:string[]}. xrefs entries MUST contain a colon. Never emit [FILL].",
+        "prompt": "Question: ${question}\nDesk current: context=${context} evidence=${evidence} architecture=${architecture}\nProduce the FINDING object."
+      },
+      "bracket": {
+        "contract": "json",
+        "repair": {
+          "target": "json",
+          "max": 2
+        },
+        "confidenceFloor": 0.85
+      }
+    },
+    {
+      "id": "verify",
+      "type": "gate",
+      "config": {
+        "asserts": [
+          {
+            "path": "$.output",
+            "op": "matches",
+            "value": ".+"
+          },
+          {
+            "path": "$.output",
+            "op": "matches",
+            "value": ":"
+          },
+          {
+            "path": "$.output",
+            "op": "matches",
+            "value": "^(?!.*\\[FILL\\]).*"
+          }
+        ]
+      }
+    },
+    {
+      "id": "prove",
+      "type": "triplet-writer",
+      "config": {
+        "triplet": {
+          "pattern": "research-finding",
+          "state": "PASS",
+          "anchor": "autoresearch:finding"
+        }
+      }
+    },
+    {
+      "id": "sink",
+      "type": "journal-sink"
+    }
+  ],
+  "edges": [
+    {
+      "from": "seed",
+      "to": "desk-context",
+      "via": "seed"
+    },
+    {
+      "from": "seed",
+      "to": "desk-evidence",
+      "via": "seed"
+    },
+    {
+      "from": "seed",
+      "to": "desk-architecture",
+      "via": "seed"
+    },
+    {
+      "from": "desk-context",
+      "to": "synthesis",
+      "via": "context"
+    },
+    {
+      "from": "desk-evidence",
+      "to": "synthesis",
+      "via": "evidence"
+    },
+    {
+      "from": "desk-architecture",
+      "to": "synthesis",
+      "via": "architecture"
+    },
+    {
+      "from": "synthesis",
+      "to": "verify",
+      "via": "output"
+    },
+    {
+      "from": "verify",
+      "to": "prove",
+      "via": "gate"
+    },
+    {
+      "from": "prove",
+      "to": "sink",
+      "via": "data"
+    }
+  ],
+  "vars": {
+    "question": ""
+  }
+}

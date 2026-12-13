@@ -296,7 +296,7 @@
       scaffoldRegistry: (memberRoot, memberName, description) => rpc('workspace:scaffold-registry', memberRoot, memberName, description),
       pickFolder: async () => {
         try {
-          const v = window.prompt('Enter Ars Umbris directory path:', '~/Workspace/KNOWLEDGE_GRAPHS/');
+          const v = window.prompt('Enter Ars Umbris directory path:', '~/.antigravity-agi/data/knowledge-graphs/');
           return v && v.trim() ? v.trim() : null;
         } catch {
           return null;
@@ -390,7 +390,7 @@
     dialog: {
       select: async () => {
         try {
-          const v = window.prompt('Enter Ars Umbris workspace folder path:', '~/Workspace/KNOWLEDGE_GRAPHS/JESL/graph');
+          const v = window.prompt('Enter Ars Umbris workspace folder path:', '~/.antigravity-agi/data/knowledge-graphs/');
           return v && v.trim() ? v.trim() : null;
         } catch {
           return null;
@@ -398,7 +398,7 @@
       },
       pickPath: async (kind) => {
         try {
-          const v = window.prompt('Enter ' + kind + ' path:', '~/Workspace/KNOWLEDGE_GRAPHS/');
+          const v = window.prompt('Enter ' + kind + ' path:', '~/.antigravity-agi/data/knowledge-graphs/');
           return v && v.trim() ? v.trim() : null;
         } catch {
           return null;
@@ -462,6 +462,27 @@
   };
 
   window.main = api;
+
+  // Enforce Dark Mode pin across standalone :7703, Orca, and Antigravity sidecar iframes
+  // (counteracts sidecar_sdk/preload.js '#fafafa' body fallback when opened outside AGY host).
+  const enforceDarkMode = () => {
+    try {
+      const root = document.documentElement;
+      root.style.colorScheme = 'dark';
+      root.style.setProperty('--background', '#0d0d0c');
+      root.style.setProperty('--foreground', '#e6e6e4');
+      if (document.body) {
+        document.body.style.background = 'var(--au-color-desk, #0b0b0c)';
+        document.body.style.color = 'var(--au-color-ink-1, #e6e6e4)';
+      }
+    } catch {}
+  };
+  enforceDarkMode();
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => setTimeout(enforceDarkMode, 0));
+  } else {
+    setTimeout(enforceDarkMode, 0);
+  }
 
   // Safety escape valve: if au-host ever lands on "No composition selected" with hidden chrome,
   // render a non-intrusive top-left button to jump straight back to Antigravity-Canon.

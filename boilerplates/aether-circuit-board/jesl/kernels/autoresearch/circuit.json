@@ -1,0 +1,149 @@
+{
+  "schema": "jesl-netlist-v1",
+  "name": "autoresearch",
+  "kind": "tier2-llm",
+  "tier": 2,
+  "rails": [
+    "Shell",
+    "Fs",
+    "Llm"
+  ],
+  "ground": "journal:genesis",
+  "driver": "research-live",
+  "components": [
+    {
+      "id": "seed",
+      "kind": "gate",
+      "family": "deterministic",
+      "footprint": "GATE-SOT23",
+      "pins": [
+        "out:seed",
+        "out:seed",
+        "out:seed"
+      ]
+    },
+    {
+      "id": "desk-context",
+      "kind": "pipeline",
+      "family": "deterministic",
+      "footprint": "R-0805",
+      "pins": [
+        "in:seed",
+        "out:context"
+      ]
+    },
+    {
+      "id": "desk-evidence",
+      "kind": "pipeline",
+      "family": "deterministic",
+      "footprint": "R-0805",
+      "pins": [
+        "in:seed",
+        "out:evidence"
+      ]
+    },
+    {
+      "id": "desk-architecture",
+      "kind": "pipeline",
+      "family": "deterministic",
+      "footprint": "R-0805",
+      "pins": [
+        "in:seed",
+        "out:architecture"
+      ]
+    },
+    {
+      "id": "synthesis",
+      "kind": "prompt",
+      "family": "generation",
+      "footprint": "IC-GEN-QFN",
+      "pins": [
+        "in:context",
+        "in:evidence",
+        "in:architecture",
+        "out:output"
+      ]
+    },
+    {
+      "id": "verify",
+      "kind": "gate",
+      "family": "deterministic",
+      "footprint": "GATE-SOT23",
+      "pins": [
+        "in:output",
+        "out:gate"
+      ]
+    },
+    {
+      "id": "prove",
+      "kind": "triplet-writer",
+      "family": "deterministic",
+      "footprint": "TP-PROBE",
+      "pins": [
+        "in:gate",
+        "out:data"
+      ]
+    },
+    {
+      "id": "sink",
+      "kind": "journal-sink",
+      "family": "deterministic",
+      "footprint": "PAD-GND",
+      "pins": [
+        "in:data"
+      ]
+    }
+  ],
+  "nets": [
+    {
+      "name": "seed",
+      "from": "seed",
+      "to": "desk-context"
+    },
+    {
+      "name": "seed",
+      "from": "seed",
+      "to": "desk-evidence"
+    },
+    {
+      "name": "seed",
+      "from": "seed",
+      "to": "desk-architecture"
+    },
+    {
+      "name": "context",
+      "from": "desk-context",
+      "to": "synthesis"
+    },
+    {
+      "name": "evidence",
+      "from": "desk-evidence",
+      "to": "synthesis"
+    },
+    {
+      "name": "architecture",
+      "from": "desk-architecture",
+      "to": "synthesis"
+    },
+    {
+      "name": "output",
+      "from": "synthesis",
+      "to": "verify"
+    },
+    {
+      "name": "gate",
+      "from": "verify",
+      "to": "prove"
+    },
+    {
+      "name": "data",
+      "from": "prove",
+      "to": "sink"
+    }
+  ],
+  "erc": {
+    "openPins": [],
+    "cycles": [],
+    "unpowered": []
+  }
+}

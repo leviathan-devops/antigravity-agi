@@ -1,15 +1,15 @@
 {
   "name": "epochseal-continuity",
-  "displayName": "EpochSeal Continuity & MiMo-Code Memory OS",
-  "version": "6.2.2",
-  "description": "Standalone Pure-V6 EpochSeal infinite-horizon continuity runtime fusing Silo A (PostToolUse SQLite delta_staging_ring, System One :8090 Paragon pre-filter, append-only durable-facts.md semantic threads, Hot L1 fact GC, Pointer-Seal SnapCompact) and Silo B (official 51-file MiMo-Code Markdown Memory OS, FTS5, TencentDB :8420, 3 V6 epoch_* MCP tools) via a single 2-hop detached Hydrogen curator runner (V7 Semantica benched OFF).",
-  "author": "operator",
+  "displayName": "EpochSeal v6.3 Continuity & Real MiMo-Code Memory OS",
+  "version": "6.3.0",
+  "description": "Standalone Pure-V6 EpochSeal v6.3 infinite-horizon continuity runtime fusing Silo A (PostToolUse SQLite delta_staging_ring, System One :8090 Paragon pre-filter, Pointer-Seal SnapCompact, pre_tool_fastpath.sh) and Silo B (46/46 fully-wired official XiaomiMiMo/MiMo-Code Markdown Memory OS, FTS5, 5 epoch_* MCP tools, and 3 native Antigravity ACP plugin agents: epochseal-checkpoint-writer, epochseal-dream, epochseal-distill).",
+  "author": "Antigravity AGI",
   "keywords": [
     "epochseal",
     "compaction",
     "continuity",
     "mimocode",
-    "durable-facts",
+    "acp",
     "memory-os"
   ]
 }

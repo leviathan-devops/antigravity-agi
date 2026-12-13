@@ -47,24 +47,24 @@ GR4_MIN_PROB = float(os.environ.get("AGY_GR4_MIN_PROB", "0.45"))
 # Writing custom lookalike wrapper UIs for these without upstream inspection & explicit override is FORBIDDEN.
 UPSTREAM_UI_REGISTRY: dict[str, dict[str, Any]] = {
     "tencentdb": {
-        "repo_roots": ["~/TencentDB-Agent-Memory"],
+        "repo_roots": [str(Path.home() / "TencentDB-Agent-Memory")],
         "native_ui": "~/TencentDB-Agent-Memory/MemoryPanel (Hono :8125 + React/Sigma/Graphology)",
     },
     "ars-umbris": {
-        "repo_roots": ["~/arsumbris", "~/arsumbris-official"],
+        "repo_roots": [str(Path.home() / "arsumbris"), str(Path.home() / "arsumbris-official")],
         "native_ui": "~/arsumbris/au-host (Electron-Vite React 19 + 36 native projections)",
     },
     "arsumbris": {
-        "repo_roots": ["~/arsumbris", "~/arsumbris-official"],
+        "repo_roots": [str(Path.home() / "arsumbris"), str(Path.home() / "arsumbris-official")],
         "native_ui": "~/arsumbris/au-host (Electron-Vite React 19 + 36 native projections)",
     },
-    "canvas-app": {
-        "repo_roots": ["~/Workspace/CANVAS_APP"],
-        "native_ui": "~/Workspace/CANVAS_APP (CanvasApp IDE + Backtest Room)",
+    "viewer": {
+        "repo_roots": [str(Path(os.environ.get("AGY_WORKSPACE", str(Path.home() / "Workspace"))) / "app")],
+        "native_ui": "$AGY_WORKSPACE/VIEWER (Viewer IDE + Backtest Room)",
     },
-    "example-project": {
-        "repo_roots": ["~/Workspace/example-project"],
-        "native_ui": "~/Workspace/example-project (example-project Trading Dashboard)",
+    "app": {
+        "repo_roots": ["$AGY_WORKSPACE/APP"],
+        "native_ui": "$AGY_WORKSPACE/APP (App Trading Dashboard)",
     },
 }
 
@@ -409,7 +409,7 @@ def guard_threads_direct_write_bypass(payload: dict[str, Any]) -> dict[str, Any]
 
 # ── GATE 1D: Layer 2 Git Anti-Bypass & Hook-Tamper Wall (Scoped to Gated Repos) ──
 _GIT_BYPASS_ENV_RE = re.compile(
-    r"\b(?:GIT_HOOKS_PATH|GIT_CONFIG_PARAMETERS|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+|HUSKY|LEFTHOOK|SKIP_HOOKS|example_app_REVIEW_SKIP)\s*=",
+    r"\b(?:GIT_HOOKS_PATH|GIT_CONFIG_PARAMETERS|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+|HUSKY|LEFTHOOK|SKIP_HOOKS|APP_REVIEW_SKIP)\s*=",
     re.IGNORECASE,
 )
 _GIT_TAMPER_PATH_RE = re.compile(
@@ -452,14 +452,15 @@ def _find_gated_git_repo(path_str: str) -> Path | None:
             cur = cur.parent
     except (PermissionError, OSError):
         return None
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[verify_gate] _find_gated_git_repo: {type(_exc).__name__}: {_exc}\n")
         return None
     home = Path.home().resolve()
     for _ in range(10):
         try:
             if (cur / ".git").exists() and (
                 (cur / ".githooks" / "review_commit_hydrogen_high.py").is_file()
-                or (cur / ".githooks" / ".example-project-gated").exists()
+                or (cur / ".githooks" / ".app-gated").exists()
             ):
                 return cur
         except (PermissionError, OSError):
@@ -538,7 +539,8 @@ def _decode_embedded_base64(text: str) -> str:
             raw = base64.b64decode(tok, validate=True).decode("utf-8", errors="ignore")
             if raw and any(c.isalpha() for c in raw):
                 decoded_parts.append(raw)
-        except Exception:
+        except Exception as _exc:
+            sys.stderr.write(f"[verify_gate] _decode_embedded_base64: {type(_exc).__name__}: {_exc}\n")
             continue
     return "\n".join(decoded_parts)
 
@@ -552,8 +554,8 @@ def _log_git_guard(conv_id: str, event: str, detail: str) -> None:
             _log_event(con, conv_id, event, detail)
         finally:
             con.close()
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[verify_gate] _log_git_guard: {type(_exc).__name__}: {_exc}\n")
 
 
 def _extract_command_candidate_dirs(cmd: str, payload: dict[str, Any]) -> list[str]:
@@ -1155,7 +1157,8 @@ def _extract_prior_threads_proposal(transcript_path: str) -> str:
                 continue
             try:
                 o = json.loads(ln)
-            except Exception:
+            except Exception as _exc:
+                sys.stderr.write(f"[verify_gate] _extract_prior_threads_proposal: {type(_exc).__name__}: {_exc}\n")
                 continue
             if o.get("type") == "PLANNER_RESPONSE" and str(o.get("content") or "").strip():
                 cand = str(o["content"]).strip()
@@ -1179,8 +1182,8 @@ def _extract_prior_threads_proposal(transcript_path: str) -> str:
                     )
                 ):
                     return cand[-1100:]
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[verify_gate] _extract_prior_threads_proposal: {type(_exc).__name__}: {_exc}\n")
     return ""
 
 
@@ -1221,7 +1224,8 @@ def is_subagent_conversation(transcript_path: str) -> bool:
             return False
         obj = json.loads(first)
         return str(obj.get("source") or "") != "USER_EXPLICIT" or str(obj.get("type") or "") != "USER_INPUT"
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[verify_gate] is_subagent_conversation: {type(_exc).__name__}: {_exc}\n")
         return False
 
 
@@ -1354,8 +1358,8 @@ def guard_memory_write(payload: dict[str, Any]) -> dict[str, Any] | None:
             except Exception:
                 try:
                     con.execute("ROLLBACK")
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    sys.stderr.write(f"[verify_gate] guard_memory_write: {type(_exc).__name__}: {_exc}\n")
             finally:
                 con.close()
 
@@ -1705,7 +1709,7 @@ def record_post_tool_use(payload: dict[str, Any]) -> None:
             if srv == "ripwire" and t in ("edit_check", "quality_delta", "situational_awareness"):
                 st["last_ripwire_ts"] = now
                 changed = True
-            elif srv in ("computer-use", "agent-computer", "example-browser"):
+            elif srv in ("computer-use", "agent-computer", "app-browser"):
                 st["last_visual_ts"] = now
                 st["last_visual_path"] = f"mcp:{srv}:{t}"
                 changed = True
@@ -1716,7 +1720,7 @@ def record_post_tool_use(payload: dict[str, Any]) -> None:
                 st["last_ripwire_ts"] = now
                 changed = True
 
-        elif not has_error and tool_name.startswith(("mcp_example_app-browser_", "mcp_agent-computer_", "mcp_computer-use_")):
+        elif not has_error and tool_name.startswith(("mcp_app-browser_", "mcp_agent-computer_", "mcp_computer-use_")):
             st["last_visual_ts"] = now
             st["last_visual_path"] = f"mcp:{tool_name}"
             changed = True
@@ -1819,8 +1823,8 @@ def _jev_gr4_intent_fidelity_check(
                 else:
                     excerpt = raw_txt[:1050] + " ...[middle]... " + raw_txt[-1050:]
                 snippet = " | preview: " + re.sub(r"\s+", " ", excerpt).strip()
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[verify_gate] _jev_gr4_intent_fidelity_check: {type(_exc).__name__}: {_exc}\n")
         touched_lines.append(f"- {p}{snippet}")
 
     state_text = (
@@ -1886,7 +1890,8 @@ def _extract_prior_assistant_plan(transcript_path: str, max_chars: int = 1200) -
                 o = json.loads(ln)
                 if isinstance(o, dict):
                     objs.append(o)
-            except Exception:
+            except Exception as _exc:
+                sys.stderr.write(f"[verify_gate] _extract_prior_assistant_plan: {type(_exc).__name__}: {_exc}\n")
                 continue
         last_user_idx = -1
         for i in range(len(objs) - 1, -1, -1):
@@ -1907,8 +1912,8 @@ def _extract_prior_assistant_plan(transcript_path: str, max_chars: int = 1200) -
                 txt = str(objs[j].get("content") or "").strip()
                 if len(txt) >= 40:
                     return txt[:max_chars]
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[verify_gate] _extract_prior_assistant_plan: {type(_exc).__name__}: {_exc}\n")
     return ""
 
 
@@ -1931,16 +1936,26 @@ def _check_goal_closure_stop_block(conv_id: str, payload: dict[str, Any], tpath:
         con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.5)
         try:
             row = con.execute(
-                "SELECT contract_id, goal_summary, phase, status FROM goal_contracts WHERE conv_id = ? AND status = 'OPEN' ORDER BY updated_at DESC LIMIT 1",
+                "SELECT contract_id, project, honest_class, phase, status "
+                "FROM goal_contracts "
+                "WHERE status = 'OPEN' AND session_ids_json LIKE '%' || ? || '%' "
+                "ORDER BY updated_at DESC LIMIT 1",
                 (conv_id,),
             ).fetchone()
         finally:
             con.close()
-    except Exception:
+    except sqlite3.Error as exc:
+        sys.stderr.write(f"[verify_gate] GOAL_CLOSURE_DB_ERROR ({db_path}): {exc}\n")
         return None, False
     if not row:
         return None, False
-    cid, summary, phase, _status = str(row[0]), str(row[1] or "")[:120], str(row[2] or ""), str(row[3] or "")
+    cid, proj, hclass, phase, _status = (
+        str(row[0]),
+        str(row[1] or "")[:120],
+        str(row[2] or "")[:60],
+        str(row[3] or ""),
+        str(row[4] or ""),
+    )
     if phase == "PHASE_Z2_LIVE_VERIFIED":
         return None, False
 
@@ -1952,20 +1967,22 @@ def _check_goal_closure_stop_block(conv_id: str, payload: dict[str, Any], tpath:
             for ln in reversed(role_gate._read_tail_lines(Path(tpath))[-40:]):
                 try:
                     obj = json.loads(ln)
-                except Exception:
+                except json.JSONDecodeError as exc:
+                    sys.stderr.write(f"[verify_gate] transcript line JSON error: {exc}\n")
                     continue
                 if obj.get("type") == "PLANNER_RESPONSE" and str(obj.get("content") or "").strip():
                     final_text = str(obj.get("content") or "").strip()
                     break
-        except Exception:
-            pass
+        except Exception as exc:
+            sys.stderr.write(f"[verify_gate] GOAL_CLOSURE_TRANSCRIPT_READ_ERROR: {exc}\n")
 
     has_token = "<!-- GOAL_COMPLETE -->" in final_text
     if not has_token and not _GOAL_COMPLETE_CLAIM_RE.search(final_text):
         return None, False
 
     return (
-        f"GOAL_CLOSURE_INCOMPLETE: Active goal contract '{cid}' ('{summary}') is still at phase='{phase}' "
+        f"GOAL_CLOSURE_UNVERIFIED_STOP_BLOCKED / GOAL_CLOSURE_INCOMPLETE: Active goal contract '{cid}' "
+        f"(project='{proj}', class='{hclass}') is still at phase='{phase}' "
         f"(requires PHASE_Z2_LIVE_VERIFIED via live post-deploy read-back before goal closure). "
         f"Either finish verification & run `testing_lifecycle_ledger.py stamp-phase-z2`, or remove "
         f"`<!-- GOAL_COMPLETE -->` and report honest BLOCKED status."
@@ -2029,8 +2046,8 @@ def evaluate_stop_gate(payload: dict[str, Any]) -> dict[str, Any]:
                     )
                     for c in tc_summary
                 )
-            except Exception:
-                pass
+            except Exception as _exc:
+                sys.stderr.write(f"[verify_gate] evaluate_stop_gate: {type(_exc).__name__}: {_exc}\n")
 
         fmap = st.get("file_edit_ts") or {}
         if has_turn_transcript and not ran_edit_this_turn:

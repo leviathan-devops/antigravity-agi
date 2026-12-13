@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Antigravity AGI — Mechanical Post-Install Doctor, Live Hook & MCP Handshake Verifier.
+"""Antigravity AGI v1.1.0 — Mechanical Post-Install Doctor, Live Hook & MCP Handshake Verifier.
 
 Exits 0 ONLY when EVERY installed runtime layer passes:
   1. Global doctrine & valid Antigravity JSON configs (`config.json` `plugins`+`sidecars`, `mcp_config.json`)
-  2. All 13 Lock-1 custom plugins installed + AST Lock-1 isolation
-  3. All 62 universal production skills + standalone tools (Container Testing v3.4, Agent Computer, Antigravity UI, Spec Audit, Ripwire, CLIs)
-  4. All 5 Multi-Brain substrates initialized cleanly (Threads SQLite integrity_check=ok, Pure-V6 lock)
-  5. REAL executable hook smoke dynamically loaded from every plugin's `hooks.json` (zero tracebacks / ModuleNotFoundError)
-  6. REAL JSON-RPC 2.0 `initialize` handshake dynamically loaded from every plugin's `mcp_config.json` & global `mcp_config.json`
-  7. Live System One (:8090 /health + /v1/systemone round-trip) & Brain-1 (:8420 /health)
+  2. All 11 Lock-1 production plugins installed + AST Lock-1 isolation (3/3 hook plugins) + 3 EpochSeal v6.3 ACP agents
+  3. All 69 universal production skills + standalone tools (Container Testing v3.4 + Lock 20 Theatricality Gate, Agent Computer, Antigravity UI, Spec Audit, Ripwire, CLIs) + JESL & Aether Agents boilerplates
+  4. All 5 Multi-Brain substrates initialized as clean EMPTY SHELLS (Threads SQLite integrity_check=ok, Pure-V6 lock)
+  5. REAL executable hook smoke dynamically loaded from every plugin's `hooks.json` (4/4 hook plugins, zero tracebacks)
+  6. REAL JSON-RPC 2.0 `initialize` handshake dynamically loaded from every plugin's `mcp_config.json` & global `mcp_config.json` (11/11 MCP servers)
+  7. Live System One (:8090 /health + /v1/systemone round-trip) & Brain-1 (:8420 /health + tencentdb_client.health())
 """
 from __future__ import annotations
 
@@ -29,8 +29,6 @@ EXPECTED_PLUGINS = [
     "tencentdb-memory",
     "tencentdb-studio",
     "antigravity-swe-core",
-    "antigravity-sttgf",
-    "semantica-common-sense",
     "semantica-studio",
     "ars-umbris-studio",
     "jarvis-cortex",
@@ -76,7 +74,7 @@ def probe_mcp_initialize(cmd: list[str], cwd: Path, env: dict[str, str], timeout
         "params": {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": {"name": "antigravity-agi-doctor", "version": "1.0.0"},
+            "clientInfo": {"name": "antigravity-agi-doctor", "version": "1.1.0"},
         },
     }) + "\n"
     try:
@@ -112,7 +110,6 @@ def _extract_first_hook_command(hooks_json_path: Path) -> str | None:
     except Exception:
         return None
     root = raw.get("hooks") if isinstance(raw.get("hooks"), dict) else raw
-    # Support both top-level event dicts and nested named-suite dicts
     event_maps: list[dict[str, Any]] = []
     if isinstance(root, dict):
         if any(k in root for k in ("SessionStart", "PreToolUse", "PostToolUse", "PreInvocation")):
@@ -168,7 +165,7 @@ def run_doctor(
         record(
             "config:config.json",
             not missing_en and not missing_sc,
-            f"plugins_enabled={13-len(missing_en)}/13 sidecars_enabled={7-len(missing_sc)}/7 missing_p={missing_en} missing_s={missing_sc}",
+            f"plugins_enabled={len(EXPECTED_PLUGINS)-len(missing_en)}/{len(EXPECTED_PLUGINS)} sidecars_enabled={len(EXPECTED_SIDECARS)-len(missing_sc)}/{len(EXPECTED_SIDECARS)} missing_p={missing_en} missing_s={missing_sc}",
         )
     except Exception as exc:
         record("config:config.json", False, str(exc))
@@ -181,9 +178,14 @@ def run_doctor(
     except Exception as exc:
         record("config:mcp_config.json", False, str(exc))
 
-    # 2. All 13 Lock-1 custom plugins + AST Lock-1 isolation
+    # 2. All 11 Lock-1 production plugins + EpochSeal v6.3 ACP agents + AST Lock-1 isolation
     missing_plugs = [p for p in EXPECTED_PLUGINS if not (gemini_cfg / "plugins" / p).is_dir()]
-    record("plugins:all_13_present", not missing_plugs, f"present={len(EXPECTED_PLUGINS)-len(missing_plugs)}/13 missing={missing_plugs}")
+    record("plugins:all_11_present", not missing_plugs, f"present={len(EXPECTED_PLUGINS)-len(missing_plugs)}/{len(EXPECTED_PLUGINS)} missing={missing_plugs}")
+
+    es_agents_dir = gemini_cfg / "plugins" / "epochseal-continuity" / "agents"
+    req_agents = ("epochseal-checkpoint-writer.md", "epochseal-dream.md", "epochseal-distill.md")
+    miss_agents = [a for a in req_agents if not (es_agents_dir / a).is_file()]
+    record("epochseal:v63_native_acp_agents", not miss_agents, f"present={3-len(miss_agents)}/3 missing={miss_agents}")
 
     val_cli = agi_home / "tools" / "agy-container-test" / "validate_standalone_plugin.py"
     if val_cli.is_file():
@@ -192,8 +194,6 @@ def run_doctor(
             ("epochseal-continuity", ["--forbid-prefix", "tdai_"]),
             ("tencentdb-memory", ["--forbid-prefix", "epochseal_"]),
             ("antigravity-swe-core", []),
-            ("antigravity-sttgf", []),
-            ("semantica-common-sense", []),
         ]:
             res = subprocess.run(
                 [sys.executable, str(val_cli), "--plugin-dir", str(gemini_cfg / "plugins" / pname), "--plugin-name", pname, *extra],
@@ -201,11 +201,13 @@ def run_doctor(
             )
             if res.returncode != 0:
                 lock1_bad.append(f"{pname}: {(res.stdout + res.stderr).strip()[:120]}")
-        record("plugins:lock1_isolation", not lock1_bad, "5/5 hook plugins isolated" if not lock1_bad else lock1_bad)
+        record("plugins:lock1_isolation", not lock1_bad, "3/3 hook plugins isolated" if not lock1_bad else lock1_bad)
 
-    # 3. Tools & Skills presence
+    # 3. Tools, Lock 20 Theatricality Gate, JESL/Aether Boilerplates & Skills
     tools_needed = [
         ("agy-container-test", agi_home / "tools/agy-container-test/mcp-server.mjs"),
+        ("theatricality-gate", agi_home / "tools/agy-container-test/theatricality_gate.py"),
+        ("theatricality-rules-v2", agi_home / "tools/agy-container-test/theatricality_rules_v2.py"),
         ("agent-computer", agi_home / "tools/agent-computer/mcp/server.mjs"),
         ("antigravity-ui", agi_home / "tools/antigravity-computer-use-mcp/server.mjs"),
         ("spec-audit", agi_home / "tools/spec-audit-mcp/spec-audit-generic.ts"),
@@ -215,10 +217,17 @@ def run_doctor(
     missing_tools = [n for n, p in tools_needed if not p.is_file()]
     record("tools:core_bundle", not missing_tools, f"present={len(tools_needed)-len(missing_tools)}/{len(tools_needed)} missing={missing_tools}")
 
-    skills_cnt = sum(1 for d in (gemini_cfg / "skills").iterdir() if d.is_dir() and (d / "SKILL.md").is_file()) if (gemini_cfg / "skills").is_dir() else 0
-    record("skills:production_set", skills_cnt >= 50, f"installed_skills={skills_cnt}")
+    bp_needed = [
+        ("aether-circuit-board", agi_home / "boilerplates/aether-circuit-board/jesl/core/compiler.ts"),
+        ("jesl-judge-card", agi_home / "boilerplates/jesl-judge-card/run_jesl_card.py"),
+    ]
+    missing_bp = [n for n, p in bp_needed if not p.is_file()]
+    record("boilerplates:jesl_and_aether", not missing_bp, f"present={len(bp_needed)-len(missing_bp)}/{len(bp_needed)} missing={missing_bp}")
 
-    # 4. All 5 Multi-Brain blank schemas + Pure-V6 lock
+    skills_cnt = sum(1 for d in (gemini_cfg / "skills").iterdir() if d.is_dir() and (d / "SKILL.md").is_file()) if (gemini_cfg / "skills").is_dir() else 0
+    record("skills:production_set", skills_cnt >= 65, f"installed_skills={skills_cnt}")
+
+    # 4. All 5 Multi-Brain empty-shell schemas + Pure-V6 lock
     es_cfg = gemini_cfg / "state" / "epochseal_config.json"
     es_ok = es_cfg.is_file() and json.loads(es_cfg.read_text()).get("enableSemanticaV7") is False
     record("epochseal:pure_v6_lock", es_ok, "enableSemanticaV7=false")
@@ -250,7 +259,7 @@ def run_doctor(
             ident_detail = f"{ident_p}: {exc}"
     record("brain1:identity_file", ident_ok, ident_detail)
 
-    # 5. REAL EXECUTABLE HOOK SMOKE ACROSS ALL HOOK PLUGINS (manifest-driven from hooks.json!)
+    # 5. REAL EXECUTABLE HOOK SMOKE ACROSS ALL 4 HOOK PLUGINS
     hook_env = {
         **os.environ,
         "AGY_AGI_HOME": str(agi_home),
@@ -285,15 +294,14 @@ def run_doctor(
                 hook_passed += 1
         except Exception as exc:
             hook_failures.append(f"{pname}: {type(exc).__name__}: {exc}")
-    record("runtime:hooks_smoke", not hook_failures and hook_passed == 6, f"{hook_passed}/6 hook plugins executed cleanly" if not hook_failures else hook_failures)
+    record("runtime:hooks_smoke", not hook_failures and hook_passed == 4, f"{hook_passed}/4 hook plugins executed cleanly" if not hook_failures else hook_failures)
 
-    # 6. REAL JSON-RPC 2.0 `initialize` HANDSHAKE ACROSS ALL PLUGIN & GLOBAL CORE MCP SERVERS
+    # 6. REAL JSON-RPC 2.0 `initialize` HANDSHAKE ACROSS ALL PLUGIN & GLOBAL CORE MCP SERVERS (11/11)
     user_cfg_p = agi_home / "config.json"
     user_cfg = json.loads(user_cfg_p.read_text()) if user_cfg_p.is_file() else {}
     mcp_py = str(user_cfg.get("mcp_python") or sys.executable)
     mcp_failures = []
     mcp_passed = 0
-    # 6a. Plugin-bundled mcp_config.json servers (manifest-driven!)
     for pname in EXPECTED_PLUGINS:
         pdir = gemini_cfg / "plugins" / pname
         pm = pdir / "mcp_config.json"
@@ -305,14 +313,13 @@ def run_doctor(
             mcp_failures.append(f"{pname}/mcp_config.json: {exc}")
             continue
         for sname, spec in (pm_obj.get("mcpServers") or {}).items():
-            cmd_list = [str(spec.get("command") or "python3"), *[str(a) for a in (spec.get("args") or [])]]
+            cmd_list = [str(spec.get("command") or mcp_py), *[str(a) for a in (spec.get("args") or [])]]
             ok_m, det_m = probe_mcp_initialize(cmd_list, pdir, hook_env)
             if ok_m:
                 mcp_passed += 1
             else:
                 mcp_failures.append(f"{pname}:{sname}: {det_m}")
 
-    # 6b. Global core mcp_config.json servers
     srvs = mcp_obj.get("mcpServers") or {}
     for sname in ("tdai-memory", "threads-manager", "semantica-context", "arsumbris", "agy-container-test", "agent-computer", "antigravity-ui", "spec-audit"):
         spec = srvs.get(sname)
@@ -348,7 +355,6 @@ def run_doctor(
         b1_ok, b1_detail = http_json(f"http://127.0.0.1:{b1_port}/health")
         record("live:brain1_health", b1_ok and isinstance(b1_detail, dict) and b1_detail.get("ok") is True, b1_detail)
 
-        # Also prove real Brain-1 tencentdb_client.health() contract (catches tdai-identity.json key mismatches)
         tdai_client_dir = gemini_cfg / "plugins" / "tencentdb-memory" / "scripts"
         if tdai_client_dir.is_dir():
             th_res = subprocess.run(

@@ -9,6 +9,7 @@ Hosts embedding this boilerplate into a different agent harness can either use t
 zero-dependency defaults as-is or override them via `configure_host_seams(...)`.
 """
 from __future__ import annotations
+import sys
 
 import json
 import re
@@ -84,7 +85,8 @@ def is_subagent_transcript(transcript_path: str | Path) -> bool:
             return False
         obj = json.loads(first)
         return str(obj.get("source") or "") != "USER_EXPLICIT" and str(obj.get("type") or "") != "USER_INPUT"
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[host_seams] is_subagent_transcript: {type(_exc).__name__}: {_exc}\n")
         return False
 
 
@@ -128,7 +130,8 @@ def analyze_transcript(transcript_path: str | Path) -> dict[str, Any]:
                 total_steps += 1
                 try:
                     obj = json.loads(s)
-                except Exception:
+                except Exception as _exc:
+                    sys.stderr.write(f"[host_seams] analyze_transcript: {type(_exc).__name__}: {_exc}\n")
                     continue
                 if total_steps == 1:
                     is_subagent = (

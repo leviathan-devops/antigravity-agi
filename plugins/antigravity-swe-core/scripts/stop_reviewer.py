@@ -10,7 +10,7 @@ never for subagents, never inside a child reviewer process `AGY_STOP_REVIEWER_CH
     * Stage 1 Fast Mechanical & Metric Sanity Gate (:8090 Paragon Kernel): catches self-grading
       formula/truncation/zero-denominator lies alongside `verify_gate.py`'s Stub/GR-2/GR-5/GR-6/GR-7.
     * Stage 2 External Adversarial Code & Spec Reviewer (`gemini-4-hydrogen-medium` via isolated
-      zero-context `agy --print`, <=22s bounded fail-open): audits ONLY {verbatim operator X,
+      zero-context `agy acp --stdio`, <=22s bounded fail-open): audits ONLY {verbatim operator X,
       git diff / modified files, executed test stdout} for real logic, edge-case, shader, state,
       and spec bugs -> returns PASS or FLAWED(actionable_fixes[]) with `decision: "continue"`.
 
@@ -35,6 +35,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import actor_store  # noqa: E402
+from acp_client import run_acp_prompt_session  # noqa: E402
 import role_gate  # noqa: E402
 import system_one_judge as soj  # noqa: E402
 from host_seams import analyze_transcript, is_subagent_transcript  # noqa: E402
@@ -89,7 +90,8 @@ def _collect_recent_task_logs(transcript_path: str, max_bytes: int = 2800) -> st
             if tail:
                 chunks.append(f"[BG_TASK {lf.name}]\n{tail}")
         return "\n\n".join(chunks)[:max_bytes]
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[stop_reviewer] _collect_recent_task_logs: {type(_exc).__name__}: {_exc}\n")
         return ""
 
 
@@ -106,12 +108,13 @@ def _resolve_agy_bin() -> str:
 
 
 def _resolve_stage2_empty_cwd() -> str:
-    """Dedicated empty cwd for zero-context Stage-2 agy --print so it never burns 25-30s indexing Workspace."""
+    """Dedicated empty cwd for zero-context Stage-2 `agy acp --stdio` so it never burns 25-30s indexing the workspace root."""
     p = Path("/tmp/agy-stage2-review-cwd")
     try:
         p.mkdir(parents=True, exist_ok=True)
         return str(p)
-    except Exception:
+    except Exception as exc:
+        sys.stderr.write(f"[stop_reviewer] stage2 empty cwd error: {exc}\n")
         return "/tmp"
 
 
@@ -120,7 +123,7 @@ def _resolve_safe_cwd(cwd: str = "") -> str:
         cwd,
         os.getcwd(),
         "/workspace",
-        str(Path.home() / "Workspace"),
+        os.environ.get("AGY_WORKSPACE", str(Path.home() / "Workspace")),
         str(Path.home()),
         "/tmp",
     ):
@@ -385,7 +388,8 @@ def _parse_reviewer_json(raw_text: str) -> dict[str, Any] | None:
             obj = json.loads(cand[start : end + 1])
             if isinstance(obj, dict) and str(obj.get("verdict") or "").upper() in ("PASS", "FLAWED"):
                 return obj
-        except Exception:
+        except Exception as _exc:
+            sys.stderr.write(f"[stop_reviewer] _parse_reviewer_json: {type(_exc).__name__}: {_exc}\n")
             return None
     return None
 
@@ -420,8 +424,8 @@ def run_stage2_hydrogen_reviewer(
             "  4. Security/infinite-loop/crash bugs (missing recursion guards, unhandled None/NaN).\n"
             "  5. Anti-self-referential & live-surface rule: Agent-authored markdown reports, commit briefs, summary prose, "
             "and narrow cosmetic-only visual-critic verdicts ('pills do not overlap') are UNTRUSTED CLAIMS — NEVER evidence. "
-            "Bind every quantitative or UI/CanvasApp/Backtest claim strictly to raw EXECUTED_TEST_STDOUT counts & live receipts "
-            "(exit code 0, non-zero entity/setup/vertex/band counts, live canvas_app_plugin shot/eval confirming hasPV=true & drawings>0). "
+            "Bind every quantitative or UI/Visual/Benchmark claim strictly to raw EXECUTED_TEST_STDOUT counts & live receipts "
+            "(exit code 0, non-zero entity/setup/vertex/band counts, live visual screenshot/eval confirming target render is non-empty). "
             "Reject HTTP-200-only API responses, offscreen-shadow-only receipts, or blank/0-setup structural starvation as FLAWED.\n"
             "Do NOT invent style nits or speculative complaints. Only return FLAWED for concrete HIGH/CRITICAL bugs with exact file:line.\n"
             "Respond with STRICT JSON ONLY (no markdown prose outside JSON):\n"
@@ -447,42 +451,34 @@ def run_stage2_hydrogen_reviewer(
     last_reason = "EXEC_FAILOPEN"
     for attempt_idx, diff_cap in enumerate((7500, 4500), start=1):
         prompt = _build_stage2_prompt(diff_cap)
-        cmd = [
-            agy_bin,
-            "--model", effective_stage2_model,
-            "--effort", stage2_effort,
-            "--disable-slash-commands",
-            "--output-format", "text",
-            "--print-timeout", f"{int(max(12, timeout_sec - 4))}s",
-            f"--print={prompt}",
+        acp_res = run_acp_prompt_session(
+            agy_bin=agy_bin,
+            prompt=prompt,
+            cwd=_resolve_stage2_empty_cwd(),
+            model_id=effective_stage2_model,
+            env_overrides={"AGY_STOP_REVIEWER_CHILD": "1", "AGY_DISABLE_HOOKS": "1"},
+            allow_permissions=True,
+            timeout_sec=timeout_sec,
+        )
+        if not acp_res["ok"]:
+            err = str(acp_res.get("error") or "")
+            if "ACP_TIMEOUT" in err:
+                last_reason = "TIMEOUT_FAILOPEN"
+            else:
+                last_reason = f"CHILD_RC_{acp_res.get('returncode', 1)}_FAILOPEN"
+            continue
+        parsed = _parse_reviewer_json(acp_res.get("stdout") or "")
+        if not parsed:
+            last_reason = "PARSE_FAILOPEN"
+            continue
+        verdict = str(parsed.get("verdict") or "PASS").upper()
+        findings = [
+            f for f in (parsed.get("findings") or [])
+            if isinstance(f, dict) and str(f.get("issue") or "").strip()
         ]
-        try:
-            proc = subprocess.run(
-                cmd,
-                cwd=_resolve_stage2_empty_cwd(),
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=timeout_sec,
-            )
-            parsed = _parse_reviewer_json(proc.stdout)
-            if not parsed:
-                last_reason = f"CHILD_RC_{proc.returncode}_FAILOPEN" if proc.returncode != 0 else "PARSE_FAILOPEN"
-                continue
-            verdict = str(parsed.get("verdict") or "PASS").upper()
-            findings = [
-                f for f in (parsed.get("findings") or [])
-                if isinstance(f, dict) and str(f.get("issue") or "").strip()
-            ]
-            if verdict == "FLAWED" and findings:
-                return "FLAWED", findings[:6]
-            return "PASS", []
-        except subprocess.TimeoutExpired:
-            last_reason = "TIMEOUT_FAILOPEN"
-            continue
-        except Exception as exc:
-            last_reason = f"EXEC_FAILOPEN:{type(exc).__name__}"
-            continue
+        if verdict == "FLAWED" and findings:
+            return "FLAWED", findings[:6]
+        return "PASS", []
 
     return f"STAGE2_REVIEW_DEGRADED_FAILOPEN:{last_reason}", [{
         "file_line": "stop_reviewer:stage2",
@@ -508,7 +504,8 @@ def _extract_turn_diffs_and_test_stdout(transcript_path: str) -> tuple[list[str]
             o = json.loads(ln)
             if isinstance(o, dict):
                 objs.append(o)
-        except Exception:
+        except Exception as _exc:
+            sys.stderr.write(f"[stop_reviewer] _extract_turn_diffs_and_test_stdout: {type(_exc).__name__}: {_exc}\n")
             continue
     start_idx = 0
     for i in range(len(objs) - 1, -1, -1):
@@ -631,8 +628,8 @@ def _extract_turn_diffs_and_test_stdout(transcript_path: str) -> tuple[list[str]
                     full_obj = role_gate._read_specific_full_line(p, int(o["step_index"]))
                     if full_obj and str(full_obj.get("content") or "").strip():
                         c = str(full_obj.get("content") or "")
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    sys.stderr.write(f"[stop_reviewer] _extract_turn_diffs_and_test_stdout: {type(_exc).__name__}: {_exc}\n")
             if any(skip in c for skip in (
                 "[STOP REVIEW CASCADE", "[MECHANICAL VERIFICATION GATE", "[EPOCH-PINS-REFRESH",
                 "[PRE-COMPACTION SNAPFLUSH", "[SNAPCOMPACT WAKEUP", "<USER_REQUEST>",
@@ -680,8 +677,8 @@ def _collect_git_diff_snippet(
                     if top_lines:
                         numbered = "\n".join(f"{i+1:3d}: {ln}" for i, ln in enumerate(top_lines))[:480]
                         hdr_blocks.append(f"--- {p_hdr.name} (top L1-L{len(top_lines)}) ---\n{numbered}")
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    sys.stderr.write(f"[stop_reviewer] _collect_git_diff_snippet: {type(_exc).__name__}: {_exc}\n")
         if hdr_blocks:
             parts.append("=== EDITED_FILE_HEADERS_AND_IMPORTS ===\n" + "\n".join(hdr_blocks))
     if cwd and Path(cwd).is_dir() and mutated_files:
@@ -692,8 +689,8 @@ def _collect_git_diff_snippet(
             )
             if rr.returncode == 0 and rr.stdout.strip():
                 parts.append(rr.stdout[:3600])
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[stop_reviewer] _collect_git_diff_snippet: {type(_exc).__name__}: {_exc}\n")
     if turn_hunks:
         # Fair per-file hunk budget so one large diff never starves other edited files out of Stage 2's view
         per_hunk_cap = max(700, 5600 // max(1, len(turn_hunks)))
@@ -714,8 +711,8 @@ def _collect_git_diff_snippet(
                     lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
                     numbered = "\n".join(f"{i+1:4d}: {ln}" for i, ln in enumerate(lines[:140]))
                     parts.append(f"--- FILE {p.name} ({len(lines)}L) ---\n{numbered}")
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    sys.stderr.write(f"[stop_reviewer] _collect_git_diff_snippet: {type(_exc).__name__}: {_exc}\n")
     joined = "\n\n".join(parts)
     if len(joined) > max_chars:
         # Never clip mid-line/mid-token: cut at last newline boundary
@@ -826,8 +823,8 @@ def evaluate_stop_cascade(
                         is_this_turn = (latest_req_ts > 0.0 and fts >= latest_req_ts)
                         if (is_unreviewed or is_this_turn) and fp not in mutated_files:
                             mutated_files.append(fp)
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[stop_reviewer] evaluate_stop_cascade: {type(_exc).__name__}: {_exc}\n")
 
         # ── STAGE 0 ROUTER (:8090 ~250ms) ──
         s0_score, s0_route = score_stage0_review_need(operator_x, mutated_files, tool_summary, final_claims)
@@ -849,8 +846,8 @@ def evaluate_stop_cascade(
                 try:
                     content_h.update(fp.encode("utf-8"))
                     content_h.update(p_fp.read_bytes())
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    sys.stderr.write(f"[stop_reviewer] evaluate_stop_cascade: {type(_exc).__name__}: {_exc}\n")
         pass_sig = f"{turn_sig}:{content_h.hexdigest()[:12]}"
         loops = st["review_loops"] if st["last_edit_sig"] == turn_sig else 0
         already_passed = st["last_review_passed_sig"] == pass_sig
@@ -957,8 +954,8 @@ def evaluate_stop_cascade(
                 [{"file_line": "stop_reviewer.py:evaluate_stop_cascade", "severity": "ERROR", "issue": err_msg, "fix": "Inspect hook stderr / stop_review_runs."}],
                 int((time.perf_counter() - t0) * 1000),
             )
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[stop_reviewer] evaluate_stop_cascade: {type(_exc).__name__}: {_exc}\n")
         print(f"[stop_reviewer ERROR_FAILOPEN] {err_msg}", file=sys.stderr)
         return {"decision": "allow"}
     finally:

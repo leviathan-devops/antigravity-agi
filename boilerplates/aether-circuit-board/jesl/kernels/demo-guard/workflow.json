@@ -1,0 +1,111 @@
+{
+  "$schema": "trident-workflow-v1",
+  "meta": {
+    "name": "demo-guard",
+    "tier": 1,
+    "description": "E2E machine converted from skill 'demo-guard': Guard demo inputs against the D4 scope contract and journal the decision. This skill exists to prove the converter's extraction and machine emission end to end: its three procedure"
+  },
+  "nodes": [
+    {
+      "id": "seed",
+      "type": "gate"
+    },
+    {
+      "id": "step-1",
+      "type": "pipeline",
+      "config": {
+        "steps": [
+          {
+            "value": 1
+          }
+        ],
+        "note": "PROCEDURE STEP 1: Receive the input payload and record its arrival in the run context."
+      }
+    },
+    {
+      "id": "step-2",
+      "type": "pipeline",
+      "config": {
+        "steps": [
+          {
+            "value": 2
+          }
+        ],
+        "note": "PROCEDURE STEP 2: Evaluate the scope contract against the authorized set."
+      }
+    },
+    {
+      "id": "step-3",
+      "type": "pipeline",
+      "config": {
+        "steps": [
+          {
+            "value": 3
+          }
+        ],
+        "note": "PROCEDURE STEP 3: Write the decision triplet and close the journal chain."
+      }
+    },
+    {
+      "id": "assert-chain",
+      "type": "gate",
+      "config": {
+        "asserts": [
+          {
+            "path": "$.result",
+            "op": "eq",
+            "value": 3
+          }
+        ]
+      }
+    },
+    {
+      "id": "receipt",
+      "type": "triplet-writer",
+      "config": {
+        "triplet": {
+          "pattern": "skill/demo-guard.converted",
+          "state": "PASS",
+          "anchor": "skill:demo-guard:3-steps"
+        }
+      }
+    },
+    {
+      "id": "sink",
+      "type": "journal-sink"
+    }
+  ],
+  "edges": [
+    {
+      "from": "seed",
+      "to": "step-1",
+      "via": "seed"
+    },
+    {
+      "from": "step-1",
+      "to": "step-2",
+      "via": "result"
+    },
+    {
+      "from": "step-2",
+      "to": "step-3",
+      "via": "result"
+    },
+    {
+      "from": "step-3",
+      "to": "assert-chain",
+      "via": "result"
+    },
+    {
+      "from": "assert-chain",
+      "to": "receipt",
+      "via": "gate"
+    },
+    {
+      "from": "receipt",
+      "to": "sink",
+      "via": "data"
+    }
+  ],
+  "vars": {}
+}

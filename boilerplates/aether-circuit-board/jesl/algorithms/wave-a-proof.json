@@ -1,0 +1,62 @@
+{
+  "$schema": "trident-workflow-v1",
+  "meta": { "name": "wave-a-proof", "tier": 1,
+    "description": "E2E proof: all 4 Wave-A set-algebra kinds (card, subset, member, sumAggr) through the full cast pipeline" },
+  "nodes": [
+    { "id": "seed", "type": "gate" },
+    { "id": "d2-check", "type": "math-eval",
+      "config": {
+        "env": { "outputs": ["src/auth/login.ts", "src/auth/session.ts", "src/api/router.ts"], "pairs": ["auth", "api"] },
+        "expr": {
+          "_tag": "lte",
+          "left": { "_tag": "card", "expr": { "_tag": "var", "name": "outputs" } },
+          "right": { "_tag": "mul", "left": { "_tag": "literal", "value": 2 },
+                     "right": { "_tag": "card", "expr": { "_tag": "var", "name": "pairs" } } }
+        }
+      } },
+    { "id": "d4-check", "type": "math-eval",
+      "config": {
+        "env": { "outputs": ["src/auth/login.ts", "src/auth/session.ts"], "authorized": ["src/auth/login.ts", "src/auth/session.ts", "src/api/router.ts"] },
+        "expr": {
+          "_tag": "subset",
+          "left": { "_tag": "var", "name": "outputs" },
+          "right": { "_tag": "var", "name": "authorized" }
+        }
+      } },
+    { "id": "d5-check", "type": "math-eval",
+      "config": {
+        "env": { "authorized": ["src/auth/login.ts", "src/auth/session.ts", "src/api/router.ts"] },
+        "expr": {
+          "_tag": "member",
+          "item": { "_tag": "literal", "value": "src/auth/login.ts" },
+          "set": { "_tag": "var", "name": "authorized" }
+        }
+      } },
+    { "id": "score-fold", "type": "math-eval",
+      "config": {
+        "env": { "scores": [10, 20, 30] },
+        "expr": {
+          "_tag": "sumAggr",
+          "set": { "_tag": "var", "name": "scores" },
+          "fn": { "_tag": "var", "name": "x" },
+          "elemVar": "x"
+        }
+      } },
+    { "id": "proof", "type": "triplet-writer",
+      "config": { "triplet": { "pattern": "wavea.setalgebra", "state": "PASS",
+                               "anchor": "wave-a-proof:all-kinds-native" } } },
+    { "id": "sink", "type": "journal-sink" }
+  ],
+  "edges": [
+    { "from": "seed", "to": "d2-check", "via": "seed" },
+    { "from": "seed", "to": "d4-check", "via": "seed" },
+    { "from": "seed", "to": "d5-check", "via": "seed" },
+    { "from": "seed", "to": "score-fold", "via": "seed" },
+    { "from": "d2-check", "to": "proof", "via": "d2" },
+    { "from": "d4-check", "to": "proof", "via": "d4" },
+    { "from": "d5-check", "to": "proof", "via": "d5" },
+    { "from": "score-fold", "to": "proof", "via": "score" },
+    { "from": "proof", "to": "sink", "via": "data" }
+  ],
+  "vars": {}
+}

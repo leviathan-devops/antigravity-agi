@@ -1,0 +1,47 @@
+{
+  "expectedCount": 1,
+  "kernels": [
+    {
+      "name": "event-bus",
+      "kind": "tier1-machine",
+      "tier": 1,
+      "caps": ["Shell", "Fs"],
+      "description": "LASME backplane: admit a typed event, write a bus triplet, seal the journal.",
+      "blueprint": {
+        "name": "event-bus",
+        "description": "Tier-1 bus kernel. Host adapters drop typed events into vars; the journal is the wire.",
+        "nodes": [
+          { "id": "seed", "kind": "gate" },
+          {
+            "id": "receipt",
+            "kind": "triplet-writer",
+            "config": {
+              "triplet": { "pattern": "bus.event.admitted", "state": "PASS", "anchor": "event-bus:1" }
+            }
+          },
+          { "id": "sink", "kind": "journal-sink" }
+        ],
+        "edges": [
+          { "from": "seed", "to": "receipt", "via": "seed" },
+          { "from": "receipt", "to": "sink", "via": "data" }
+        ],
+        "vars": { "event": "bash.tool.after" },
+        "fixtures": {
+          "golden": { "vars": { "event": "bash.tool.after" }, "expect": "PASS" }
+        },
+        "skill": {
+          "trigger": "on.host.event",
+          "inputs": "event | string | yes | host event type name",
+          "outputs": "journal rows + bus.event.admitted triplet",
+          "when": "A lexicon or adapter publishes a typed event onto the JESL bus."
+        }
+      },
+      "skill": {
+        "trigger": "on.host.event",
+        "inputs": "event",
+        "outputs": "journal",
+        "when": "LASME flag/permit becomes a packet"
+      }
+    }
+  ]
+}

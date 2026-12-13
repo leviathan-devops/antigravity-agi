@@ -31,7 +31,7 @@ import tencentdb_output_hooks as output_hooks  # noqa: E402
 import tencentdb_state_store as store  # noqa: E402
 
 OPERATOR_PROFILE_PATH = Path(
-    str(Path.home() / "Workspace" / "docs" / "OPERATOR_COGNITIVE_PROFILE_V1.md")
+    str(Path(os.environ.get("AGY_DATA_ROOT", str(Path.home() / ".antigravity-agi/data"))) / "docs/OPERATOR_COGNITIVE_PROFILE_V1.md")
 )
 OFFLOAD_CHAR_THRESHOLD = 8_000
 SCENARIO_MIRROR_MIN_INTERVAL_SEC = 180.0

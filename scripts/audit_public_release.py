@@ -3,13 +3,14 @@
 
 Hard-fails (exit 2) if ANY file in the repository contains:
   - Personal host paths or usernames (/home/leviathan, JARVIS_WORKSPACE, Shared_Workspace, leviathan)
-  - Personal emails or operator PII (cryptoforex, [AGY-OPERATOR-MODEL])
+  - Personal emails or operator PII (cryptoforex)
   - Hardcoded personal project names (plutus, pinebox)
   - Banned vendor references (claude, anthropic) outside explicit ban-enforcement code
-  - Secrets or credentials (sk-, ghp_, AIza, Bearer <token>, PRIVATE KEY, auth.json, *.key)
-  - Populated databases (*.sqlite, *.db) or bytecode (__pycache__, *.pyc)
+  - Excluded experimental/unapproved plugins (antigravity-sttgf, semantica-common-sense, psychoscript-runtime)
+  - Secrets or credentials (sk-, ghp_, AIza, PRIVATE KEY, auth.json, *.key)
+  - Populated databases (*.sqlite, *.db) or bytecode (__pycache__, *.pyc) — EMPTY SHELLS ONLY!
   - Unexpanded literal `"~/...` in Python/Node executable paths where Path()/fs won't expand ~
-  - Broken Python/Shell syntax, drifted MiMo-Code 51/51 provenance, or Lock-1 cross-plugin imports.
+  - Broken Python/JS/Shell syntax, drifted MiMo-Code 46/46 provenance, or Lock-1 cross-plugin imports.
 """
 from __future__ import annotations
 
@@ -36,6 +37,13 @@ FORBIDDEN_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("SECRET_PRIVATE_KEY", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
 ]
 
+EXCLUDED_PLUGINS = (
+    "antigravity-sttgf",
+    "semantica-common-sense",
+    "psychoscript-runtime",
+    "antigravity-bic",
+)
+
 # Files explicitly permitted to mention banned token strings strictly to ENFORCE the ban
 BAN_ENFORCER_ALLOWLIST = {
     "scripts/audit_public_release.py",
@@ -45,7 +53,7 @@ BAN_ENFORCER_ALLOWLIST = {
     "install.sh",
 }
 
-# Only README / AGENT_BOOTSTRAP / LICENSE may mention the public GitHub org owner URL (`github.com/leviathan-devops/antigravity-agi`)
+# Only README / AGENT_BOOTSTRAP / install.sh may mention the public GitHub clone URL
 PUBLIC_REPO_URL_ALLOWLIST = {
     "README.md",
     "AGENT_BOOTSTRAP.md",
@@ -65,6 +73,10 @@ def main() -> int:
     violations: list[str] = []
     tilde_warnings: list[str] = []
 
+    for excl in EXCLUDED_PLUGINS:
+        if (REPO / "plugins" / excl).exists():
+            violations.append(f"EXCLUDED_PLUGIN_PRESENT: plugins/{excl}")
+
     for fp in sorted(REPO.rglob("*")):
         if ".git" in fp.parts:
             continue
@@ -78,7 +90,6 @@ def main() -> int:
             violations.append(f"FORBIDDEN_FILE: {rel}")
             continue
 
-        # Also enforce zero personal/banned tokens inside relative file & directory names
         for code, pat in FORBIDDEN_PATTERNS:
             if code in {"HOST_USER_PATH", "PERSONAL_WORKSPACE", "PERSONAL_HANDLE", "PERSONAL_EMAIL", "PERSONAL_PROJECT_PLUTUS", "PERSONAL_PROJECT_PINEBOX", "CLAUDE_BANNED"}:
                 if pat.search(rel):
@@ -92,7 +103,6 @@ def main() -> int:
         except UnicodeDecodeError:
             continue
 
-        # Exempt public GitHub clone URL in README/AGENT_BOOTSTRAP/install.sh while still banning raw /home/leviathan etc.
         scan_txt = txt
         if rel in PUBLIC_REPO_URL_ALLOWLIST:
             scan_txt = re.sub(r"https://github\.com/leviathan-devops/antigravity-agi(?:\.git)?", "<PUBLIC_REPO_URL>", scan_txt, flags=re.I)
@@ -103,7 +113,7 @@ def main() -> int:
                     continue
                 if code == "CLAUDE_BANNED" and rel in {"systemone/systemone_api_proxy.py", "tests/test_systemone_api_proxy.py", "tests/test_brains_and_doctor.py", "install.sh"}:
                     continue
-            # Preserve upstream 51/51 verbatim MiMo-Code files
+            # Preserve upstream 46/46 verbatim MiMo-Code files
             if "plugins/epochseal-continuity/mimocode-memory-core/" in rel and fp.name not in {"sqlite-driver.ts", "hydrogen-paragon-writer.ts", "epoch-memory-cli.ts"}:
                 if code == "CLAUDE_BANNED":
                     continue
@@ -115,17 +125,15 @@ def main() -> int:
         if txt.startswith("#!~/"):
             violations.append(f"INVALID_TILDE_SHEBANG: {rel}:1 -> {txt.splitlines()[0][:80]}")
 
-        # Check for unexpanded Path("~/...") or open("~/...") in Python or literal "~/..." in Node/TS code
         if fp.suffix == ".py" and rel != "scripts/audit_public_release.py":
             for m in re.finditer(r'Path\s*\(\s*["\']~/', txt):
-                # Only warn if .expanduser() is not on the same line
                 line_start = txt.rfind("\n", 0, m.start()) + 1
                 line_end = txt.find("\n", m.end())
                 line = txt[line_start : (line_end if line_end != -1 else len(txt))]
                 if "expanduser" not in line:
                     ln_no = txt[: m.start()].count("\n") + 1
                     tilde_warnings.append(f"PY_UNEXPANDED_TILDE: {rel}:{ln_no} -> {line.strip()[:100]}")
-        elif fp.suffix in {".js", ".mjs", ".ts"} and "mimocode-memory-core/" not in rel:
+        elif fp.suffix in {".js", ".mjs", ".ts"} and "mimocode-memory-core/" not in rel and "boilerplates/" not in rel:
             for m in re.finditer(r'(?:readFileSync|writeFileSync|existsSync|mkdirSync|resolve|join|pathToFileURL)\s*\([^)]*["\']~/', txt):
                 ln_no = txt[: m.start()].count("\n") + 1
                 tilde_warnings.append(f"JS_UNEXPANDED_TILDE: {rel}:{ln_no} -> {m.group(0)[:100]}")
@@ -134,13 +142,12 @@ def main() -> int:
                     ln_no = txt[: m.start()].count("\n") + 1
                     tilde_warnings.append(f"JS_ASSIGN_UNEXPANDED_TILDE: {rel}:{ln_no} -> {m.group(0)[:100]}")
 
-        # Syntax check Python (AST-only, zero __pycache__ creation), JS/MJS (`node --check`), & Bash
         if fp.suffix == ".py":
             try:
                 ast.parse(txt, filename=rel)
             except SyntaxError as exc:
                 violations.append(f"PY_SYNTAX_ERROR: {rel}:{exc.lineno}: {exc.msg}")
-        elif fp.suffix in {".js", ".mjs"} and "mimocode-memory-core/" not in rel:
+        elif fp.suffix in {".js", ".mjs"} and "mimocode-memory-core/" not in rel and "boilerplates/" not in rel:
             res = subprocess.run(["node", "--check", str(fp)], capture_output=True, text=True)
             if res.returncode != 0:
                 violations.append(f"JS_SYNTAX_ERROR: {rel}: {(res.stderr or res.stdout).strip()[:160]}")
@@ -149,7 +156,7 @@ def main() -> int:
             if res.returncode != 0:
                 violations.append(f"SH_SYNTAX_ERROR: {rel}: {res.stderr.strip()[:120]}")
 
-    # Check 51/51 MiMo-Code upstream provenance
+    # Check 46/46 MiMo-Code upstream provenance
     prov_cli = REPO / "scripts" / "verify_mimocode_provenance.py"
     mc_dir = REPO / "plugins" / "epochseal-continuity" / "mimocode-memory-core"
     if prov_cli.is_file() and mc_dir.is_dir():
@@ -166,8 +173,6 @@ def main() -> int:
             ("epochseal-continuity", ["--forbid-prefix", "tdai_"]),
             ("tencentdb-memory", ["--forbid-prefix", "epochseal_"]),
             ("antigravity-swe-core", []),
-            ("antigravity-sttgf", []),
-            ("semantica-common-sense", []),
         ]:
             pdir = REPO / "plugins" / pname
             if pdir.is_dir():

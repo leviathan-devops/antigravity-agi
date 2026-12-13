@@ -15,6 +15,7 @@ Replaces legacy Mode-B static workflow tickets with ONE lean, zero-TTL causal st
   7. `:8090` Grace Law: outage/503/timeout emits `PARAGON_JUDGE_DEGRADED` and preserves ALL PENDING tickets untouched.
 """
 from __future__ import annotations
+import sys
 
 import hashlib
 import hmac
@@ -75,8 +76,8 @@ def _calibrated_threshold(gate_id: str, fallback: float) -> float:
         gates = cal.get("gates") or {}
         if gate_id in gates and isinstance(gates[gate_id], dict) and gates[gate_id].get("armed"):
             return float(gates[gate_id]["actThreshold"])
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[temporal_ticket_fsm] _calibrated_threshold: {type(_exc).__name__}: {_exc}\n")
     return fallback
 
 
@@ -92,8 +93,8 @@ def load_model_tiers() -> dict[str, dict[str, Any]]:
                 for tier_key in ("flash", "medium", "heavy"):
                     if isinstance(override.get(tier_key), dict):
                         tiers[tier_key].update(override[tier_key])
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[temporal_ticket_fsm] load_model_tiers: {type(_exc).__name__}: {_exc}\n")
     # Hard invariant: heavy tier is NEVER allowed to run as a subagent
     tiers["heavy"]["subagent_allowed"] = False
     tiers["heavy"]["route"] = "hydra_primary_session_spawn"
@@ -180,6 +181,20 @@ def classify_model_tier(model_or_hint: str, tiers: dict[str, dict[str, Any]] | N
             if alias in low:
                 return tier_name
     return ""
+
+
+_BANNED_LEGACY_MODEL_RE = re.compile(
+    r"(?:^|[\s/_\-:])(?:flash[_\- ]?lite|gemini[_\- ]?[123](?:\.\d+)?|3\.5|2\.5|2\.0|1\.5)(?:$|[\s/_\-:])",
+    re.I,
+)
+
+
+def is_banned_legacy_model(model_or_hint: str) -> bool:
+    """Permanently ban flash_lite and all pre-Gemini-4 models (minimum tier: Gemini 4 Hydrogen)."""
+    raw = (model_or_hint or "").strip()
+    if not raw:
+        return False
+    return bool(_BANNED_LEGACY_MODEL_RE.search(raw))
 
 
 def is_heavy_tier_model(model_or_hint: str, tiers: dict[str, dict[str, Any]] | None = None) -> bool:
@@ -303,7 +318,8 @@ def read_latest_planner_model(transcript_path: str | Path) -> str:
                     continue
                 try:
                     obj = json.loads(s)
-                except Exception:
+                except Exception as _exc:
+                    sys.stderr.write(f"[temporal_ticket_fsm] read_latest_planner_model: {type(_exc).__name__}: {_exc}\n")
                     continue
                 t = str(obj.get("type") or obj.get("stepType") or "").upper()
                 if "PLANNER_RESPONSE" not in t and obj.get("source") != "MODEL":
@@ -317,7 +333,8 @@ def read_latest_planner_model(transcript_path: str | Path) -> str:
                 )
                 if isinstance(cand, str) and cand.strip():
                     latest = cand.strip()
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[temporal_ticket_fsm] read_latest_planner_model: {type(_exc).__name__}: {_exc}\n")
         return ""
     return latest
 
@@ -383,7 +400,8 @@ def extract_new_user_deltas(
                     continue
                 try:
                     obj = json.loads(s)
-                except Exception:
+                except Exception as _exc:
+                    sys.stderr.write(f"[temporal_ticket_fsm] extract_new_user_deltas: {type(_exc).__name__}: {_exc}\n")
                     continue
                 step = obj.get("step_index")
                 if not isinstance(step, int):
@@ -584,7 +602,8 @@ def _read_prior_user_turn_text(transcript_path: str | Path, before_step: int, ma
                     continue
                 try:
                     obj = json.loads(s)
-                except Exception:
+                except Exception as _exc:
+                    sys.stderr.write(f"[temporal_ticket_fsm] _read_prior_user_turn_text: {type(_exc).__name__}: {_exc}\n")
                     continue
                 if not isinstance(obj, dict):
                     continue
@@ -609,7 +628,8 @@ def _read_prior_user_turn_text(transcript_path: str | Path, before_step: int, ma
                 if st_idx >= prev_step:
                     prev_step = st_idx
                     prev_txt = txt[:max_chars]
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[temporal_ticket_fsm] _read_prior_user_turn_text: {type(_exc).__name__}: {_exc}\n")
         return ""
     return prev_txt
 
@@ -650,8 +670,8 @@ def recover_stale_launching_tickets(
     except Exception:
         try:
             con.rollback()
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[temporal_ticket_fsm] recover_stale_launching_tickets: {type(_exc).__name__}: {_exc}\n")
     finally:
         con.close()
     return recovered
@@ -833,6 +853,21 @@ def match_and_route_subagent(
 ) -> dict[str, Any]:
     """PreToolUse causal matcher enforcing 3-tier model law + HMAC + real PLANNER_RESPONSE.model check."""
     tiers = load_model_tiers()
+
+    # 0. Permanent operator ban: NEVER allow flash_lite or any pre-Gemini-4 model (minimum: Hydrogen)
+    if is_banned_legacy_model(requested_model):
+        return {
+            "action": "deny",
+            "code": "BANNED_LEGACY_MODEL_USE_HYDROGEN",
+            "tier": "banned_legacy",
+            "target_model": tiers["flash"]["model"],
+            "target_effort": tiers["flash"]["default_effort"],
+            "remedy": (
+                f"Permanently banned pre-Gemini-4 / lite model '{requested_model}'. "
+                "NEVER use flash_lite or Gemini 1.x/2.x/3.x models for any reason. "
+                "Use Gemini 4 Hydrogen (Model='flash' or gemini-4-hydrogen-medium/high) instead."
+            ),
+        }
 
     # 1. Hard 3-tier check: heavy tier (Carbon) is NEVER permitted as a subagent!
     if is_heavy_tier_model(requested_model, tiers):
@@ -1126,8 +1161,8 @@ def try_lock_claimed_ticket(
     except Exception:
         try:
             con.rollback()
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[temporal_ticket_fsm] try_lock_claimed_ticket: {type(_exc).__name__}: {_exc}\n")
         return False, None
     finally:
         con.close()

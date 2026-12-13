@@ -1,0 +1,128 @@
+{
+  "$schema": "trident-workflow-v1",
+  "meta": {
+    "name": "warhead-plan-negative",
+    "tier": 1,
+    "description": "SHARED NEGATIVE FIXTURE (K-GATE tamper source): desk-2 shares desk-1's file (overlapping roster) AND carries a stripped passToken (tokenless gate entry). Casting this fixture MUST FAIL at run (exit 1): the file eq assert names results.1.file (expected roster-guard path, actual shared plan-gate path); the passToken eq assert would name results.1.passToken next. Both K-GATE tamper twins are derived from this fixture: tamper A injects the shared file into warhead-plan-gate.json, tamper B blanks a passToken in warhead-roster-guard.json. This file is the negative proof — it must NEVER cast green.",
+    "slots": [
+      {
+        "id": "work-slot",
+        "kind": "parallel",
+        "instruction": "[NEGATIVE WORK SLOT] This roster is intentionally broken: desk-2 file duplicates desk-1 file (overlap) and desk-2 passToken is blank (tokenless). Do NOT fix it — derive tamper twins from it."
+      },
+      {
+        "id": "negative-law",
+        "kind": "gate",
+        "instruction": "[NEGATIVE LAW] This gate MUST fail on this roster (exit 1). If it ever casts green, the asserts were weakened and the K-GATE pair is theater."
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "scenarios",
+      "type": "parallel",
+      "config": {
+        "items": [
+          {
+            "wave": "wave-7-desk-1",
+            "file": "jesl/algorithms/warhead-plan-gate.json",
+            "missionFloor": 3,
+            "passToken": "PLAN-GATE-D1"
+          },
+          {
+            "wave": "wave-7-desk-2",
+            "file": "jesl/algorithms/warhead-plan-gate.json",
+            "missionFloor": 3,
+            "passToken": ""
+          },
+          {
+            "wave": "wave-7-desk-3",
+            "file": "jesl/fixtures/warhead-plan-negative.json",
+            "missionFloor": 3,
+            "passToken": "PLAN-GATE-D3"
+          }
+        ]
+      }
+    },
+    {
+      "id": "gate",
+      "type": "gate",
+      "config": {
+        "asserts": [
+          {
+            "path": "$.count",
+            "op": "ge",
+            "value": 3
+          },
+          {
+            "path": "$.results.0.file",
+            "op": "eq",
+            "value": "jesl/algorithms/warhead-plan-gate.json"
+          },
+          {
+            "path": "$.results.1.file",
+            "op": "eq",
+            "value": "jesl/algorithms/warhead-roster-guard.json"
+          },
+          {
+            "path": "$.results.2.file",
+            "op": "eq",
+            "value": "jesl/fixtures/warhead-plan-negative.json"
+          },
+          {
+            "path": "$.results.1.file",
+            "op": "ne",
+            "value": "jesl/algorithms/warhead-plan-gate.json"
+          },
+          {
+            "path": "$.results.2.file",
+            "op": "ne",
+            "value": "jesl/algorithms/warhead-plan-gate.json"
+          },
+          {
+            "path": "$.results.2.file",
+            "op": "ne",
+            "value": "jesl/algorithms/warhead-roster-guard.json"
+          },
+          {
+            "path": "$.results.0.passToken",
+            "op": "eq",
+            "value": "PLAN-GATE-D1"
+          },
+          {
+            "path": "$.results.1.passToken",
+            "op": "eq",
+            "value": "PLAN-GATE-D2"
+          },
+          {
+            "path": "$.results.2.passToken",
+            "op": "eq",
+            "value": "PLAN-GATE-D3"
+          }
+        ]
+      }
+    },
+    {
+      "id": "sink",
+      "type": "journal-sink"
+    }
+  ],
+  "edges": [
+    {
+      "from": "scenarios",
+      "to": "gate",
+      "via": "count"
+    },
+    {
+      "from": "scenarios",
+      "to": "gate",
+      "via": "results"
+    },
+    {
+      "from": "gate",
+      "to": "sink",
+      "via": "planGateOut"
+    }
+  ],
+  "vars": {}
+}

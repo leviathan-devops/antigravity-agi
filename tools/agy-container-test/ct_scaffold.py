@@ -18,8 +18,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-TOOLS_ROOT = "~/.antigravity-agi/data/tools/agy-container-test"
-CT_SCRIPTS = "~/.gemini/config/skills/authoritative-container-testing-framework/scripts"
+TOOLS_ROOT = "$AGY_DATA_ROOT/tools/agy-container-test"
+CT_SCRIPTS = "$HOME/.gemini/config/skills/authoritative-container-testing-framework/scripts"
 
 
 def _resolve_src_rel(*, kind: str, repo_root: Path, plugin_name: str, src_dir: str) -> str:
@@ -296,6 +296,7 @@ def _make_run_all_layers_script(
         f'LEDGER="${{REPO_ROOT}}/testing/.testing_lifecycle_ledger.json"',
         'PRE_LOGS="/tmp/${PROJECT:-' + project + '}_pre_deploy_logs.json"',
         'HOTSEAT_RECEIPT="${REPO_ROOT}/testing/.hotseat_receipt.json"',
+        'THEATRICALITY_RECEIPT="${REPO_ROOT}/testing/.theatricality_receipt.json"',
         'STAGE="${1:-all}"',
         "",
         'case "$STAGE" in',
@@ -312,6 +313,12 @@ def _make_run_all_layers_script(
             "    ;;",
         ])
     lines.extend([
+        "  l6-theatricality|theatricality)",
+        '    SPEC_FILE="${2:?Pass spec/blueprint markdown path as arg 2}"',
+        '    shift 2 || true',
+        f'    python3 "${{TOOLS}}/theatricality_gate.py" --repo "${{REPO_ROOT}}" {src_flag} --spec "${{SPEC_FILE}}" --out "${{THEATRICALITY_RECEIPT}}" "$@"',
+        f'    python3 "${{TOOLS}}/testing_lifecycle_ledger.py" stamp-theatricality-gate --ledger "${{LEDGER}}" {src_flag} --receipt "${{THEATRICALITY_RECEIPT}}" --summary "Lock 20 zero rejections detected"',
+        "    ;;",
         "  pre-deploy-snapshot)",
         '    python3 "${TOOLS}/hotseat_probe_runner.py" snapshot-logs --manifest "${REPO_ROOT}/testing/hotseat_manifest.json" --out "${PRE_LOGS}"',
         "    ;;",
@@ -326,12 +333,16 @@ def _make_run_all_layers_script(
         '    [[ -n "${SUBAGENT_TR}" ]] && EXTRA_ARGS+=(--subagent-transcript "${SUBAGENT_TR}" --subagent-id "${SUBAGENT_ID}")',
         f'    python3 "${{TOOLS}}/hotseat_probe_runner.py" run --manifest "${{REPO_ROOT}}/testing/hotseat_manifest.json" {src_flag} --deploy-ts "${{DEPLOY_TS}}" --out "${{HOTSEAT_RECEIPT}}" "${{EXTRA_ARGS[@]}}"',
         "    ;;",
+        "  verify-release-gate)",
+        f'    python3 "${{TOOLS}}/testing_lifecycle_ledger.py" verify-release-gate --ledger "${{LEDGER}}" {src_flag} --require-theatricality',
+        "    ;;",
         "  stamp-z2)",
         '    DEPLOY_TS="${2:?Pass exact DEPLOY_TS epoch seconds as arg 2}"',
         f'    python3 "${{TOOLS}}/testing_lifecycle_ledger.py" stamp-phase-z2 --ledger "${{LEDGER}}" {src_flag} --deploy-ts "${{DEPLOY_TS}}" --hotseat-receipt "${{HOTSEAT_RECEIPT}}" --git-repo "${{REPO_ROOT}}"{non_daemon_flag} --summary "CT v3.4 mechanical L7 hot-seat verified"',
+        f'    python3 "${{TOOLS}}/testing_lifecycle_ledger.py" verify-goal-closure --ledger "${{LEDGER}}" {src_flag} --require-theatricality',
         "    ;;",
         "  *)",
-        '    echo "Usage: $0 {l0-l4|l5 <conv-id>|pre-deploy-snapshot|l7 <deploy-ts> [conv-id] [subagent-transcript] [subagent-id]|stamp-z2 <deploy-ts>}"',
+        '    echo "Usage: $0 {l0-l4|l5 <conv-id>|l6-theatricality <spec.md> [extra args]|pre-deploy-snapshot|l7 <deploy-ts> [conv-id] [subagent-transcript] [subagent-id]|stamp-z2 <deploy-ts>}"',
         "    exit 1",
         "    ;;",
         "esac",
@@ -356,6 +367,7 @@ def _make_matrix_template(*, project: str, kind: str) -> str:
         "| **L4 · Anti-Regression & Scale** | `goal_closure_ledger.py run-test-census` + AST `TEST_EROSION_GUARD` (`Lock 8`) + scale stress (`Lock 11`) | `100%` pass, `0` eroded asserts, `p99 <= 50%` | Any deleted test/assert or timeout |\n"
         f"{l5_row}\n"
         "| **L6 · Dual Hydrogen (`C1`+`C2`)** | Persistent `C1` + fresh zero-context `C2` (`auditor_id != C1`) reviewing diffs + archived artifacts | Both `READY`, `scope_ok=true`, `anti_theater_ok=true` | Any `NOT_READY` -> reset to Phase A |\n"
+        "| **L6b · Theatricality Audit Gate (`Lock 20`)** | `testing/run_all_layers.sh l6-theatricality <spec.md>` (fresh Graphify AST + `TR-01..TR-16` + Key-2 `:8090` spec-vs-graph contradiction check) | `ZERO_REJECTIONS_DETECTED` (`exit 0`, signed `tg1:` receipt stamped to ledger) | Any `THEATRICALITY_REJECTED` or `THEATRICALITY_GATE_UNAVAILABLE` (`exit 2`) |\n"
         "| **L7 · Mechanical Live Hot-Seat** | `deploy.sh --release-gate` + Desktop 2.36.0 reload + `hotseat_probe_runner.py` + `stamp-phase-z2 --hotseat-receipt` (`Lock 19`) | `fresh >= 1` PIDs (`cwd`-verified), `stale == 0`, `error_log_delta == 0`, `PHASE_Z2_LIVE_VERIFIED` | Any stale/missing PID, failed probe, or error byte -> Phase A reset |\n"
     )
 
@@ -456,7 +468,7 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_init = sub.add_parser("init", help="Scaffold testing/ kit inside a repository")
-    p_init.add_argument("--project", required=True, help="Macro project slug (e.g. epoch-seal, example-dashboard)")
+    p_init.add_argument("--project", required=True, help="Macro project slug (e.g. epoch-seal, domain_app-dashboard)")
     p_init.add_argument("--repo", required=True, help="Absolute path to repository root")
     p_init.add_argument("--kind", required=True, choices=["plugin", "mcp", "app", "library"])
     p_init.add_argument("--plugin-name", default="", help="Plugin directory name under plugins/ (for kind=plugin|mcp)")

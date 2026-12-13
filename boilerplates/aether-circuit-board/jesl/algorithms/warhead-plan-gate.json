@@ -1,0 +1,128 @@
+{
+  "$schema": "trident-workflow-v1",
+  "meta": {
+    "name": "warhead-plan-gate",
+    "tier": 1,
+    "description": "K-GATE 1 (plan-gate warhead): W-0 Wave 7 roster disjointness + mission floor. Each desk owns exactly one file (no shared files across desks); gate asserts count >= mission floor plus per-desk file eq plus pairwise file ne (disjointness) plus per-desk passToken eq. Tamper twin: inject a shared file into desk-2 (copy desk-1 file path) -> gate FAILs exit 1 naming results.1.file. Fully CLI-castable (no extra caps).",
+    "slots": [
+      {
+        "id": "work-slot",
+        "kind": "parallel",
+        "instruction": "[WORK SLOT] Replace 'scenarios' parallel items with your wave desks (each an object with wave/file/missionFloor/passToken, one owned file per desk, files pairwise disjoint). Keep the count assertion at the mission floor and one ne assertion per desk pair: items.length must equal the desk count and no two desks may share a file."
+      },
+      {
+        "id": "disjointness-law",
+        "kind": "gate",
+        "instruction": "[DISJOINTNESS LAW] Fail-closed: every desk owns exactly one file and no file appears in two desks. A shared file (e.g. desk-2 file eq desk-1 file) FAILs the gate at run (exit 1, anchor names results.N.file with expected vs actual). A desk without a passToken FAILs its eq assert. Prove the tamper FAIL with a live negative cast before shipping variants."
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "scenarios",
+      "type": "parallel",
+      "config": {
+        "items": [
+          {
+            "wave": "wave-7-desk-1",
+            "file": "jesl/algorithms/warhead-plan-gate.json",
+            "missionFloor": 3,
+            "passToken": "PLAN-GATE-D1"
+          },
+          {
+            "wave": "wave-7-desk-2",
+            "file": "jesl/algorithms/warhead-roster-guard.json",
+            "missionFloor": 3,
+            "passToken": "PLAN-GATE-D2"
+          },
+          {
+            "wave": "wave-7-desk-3",
+            "file": "jesl/fixtures/warhead-plan-negative.json",
+            "missionFloor": 3,
+            "passToken": "PLAN-GATE-D3"
+          }
+        ]
+      }
+    },
+    {
+      "id": "gate",
+      "type": "gate",
+      "config": {
+        "asserts": [
+          {
+            "path": "$.count",
+            "op": "ge",
+            "value": 3
+          },
+          {
+            "path": "$.results.0.file",
+            "op": "eq",
+            "value": "jesl/algorithms/warhead-plan-gate.json"
+          },
+          {
+            "path": "$.results.1.file",
+            "op": "eq",
+            "value": "jesl/algorithms/warhead-roster-guard.json"
+          },
+          {
+            "path": "$.results.2.file",
+            "op": "eq",
+            "value": "jesl/fixtures/warhead-plan-negative.json"
+          },
+          {
+            "path": "$.results.1.file",
+            "op": "ne",
+            "value": "jesl/algorithms/warhead-plan-gate.json"
+          },
+          {
+            "path": "$.results.2.file",
+            "op": "ne",
+            "value": "jesl/algorithms/warhead-plan-gate.json"
+          },
+          {
+            "path": "$.results.2.file",
+            "op": "ne",
+            "value": "jesl/algorithms/warhead-roster-guard.json"
+          },
+          {
+            "path": "$.results.0.passToken",
+            "op": "eq",
+            "value": "PLAN-GATE-D1"
+          },
+          {
+            "path": "$.results.1.passToken",
+            "op": "eq",
+            "value": "PLAN-GATE-D2"
+          },
+          {
+            "path": "$.results.2.passToken",
+            "op": "eq",
+            "value": "PLAN-GATE-D3"
+          }
+        ]
+      }
+    },
+    {
+      "id": "sink",
+      "type": "journal-sink"
+    }
+  ],
+  "edges": [
+    {
+      "from": "scenarios",
+      "to": "gate",
+      "via": "count"
+    },
+    {
+      "from": "scenarios",
+      "to": "gate",
+      "via": "results"
+    },
+    {
+      "from": "gate",
+      "to": "sink",
+      "via": "planGateOut"
+    }
+  ],
+  "vars": {}
+}

@@ -26,8 +26,14 @@ CREATE TABLE IF NOT EXISTS agents (
     team_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
     name TEXT DEFAULT '',
+    description TEXT DEFAULT '',
     core_memory TEXT DEFAULT '',
     created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS assets (
+    asset_id TEXT PRIMARY KEY,
+    name TEXT DEFAULT '',
+    updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS conversations (
     id TEXT PRIMARY KEY,
@@ -116,16 +122,37 @@ class Brain1LiteStore:
 
         with self.lock, self._conn() as con:
             if route == "/v3/meta/agent/create":
-                aid = agent_id or f"agy-{uuid.uuid4().hex[:10]}"
+                aid = str(body.get("agent_id") or "").strip() or f"agy-{uuid.uuid4().hex[:10]}"
                 con.execute(
-                    "INSERT OR IGNORE INTO agents(agent_id, team_id, user_id, name, created_at) VALUES (?, ?, ?, ?, ?)",
-                    (aid, team_id, user_id, str(body.get("name") or aid), _now()),
+                    "INSERT OR IGNORE INTO agents(agent_id, team_id, user_id, name, description, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (aid, team_id, str(body.get("owner_user_id") or user_id), str(body.get("name") or aid), str(body.get("description") or ""), _now()),
                 )
-                return {"code": 0, "ok": True, "data": {"agent_id": aid, "team_id": team_id}}
+                return {"code": 0, "ok": True, "data": {"agent_id": aid, "team_id": team_id, "name": str(body.get("name") or aid)}}
+
+            if route == "/v3/meta/agent/update":
+                aid = str(body.get("agent_id") or "").strip()
+                new_name = str(body.get("name") or "").strip()
+                if not aid:
+                    return {"code": 400, "ok": False, "error": "MISSING_AGENT_ID"}
+                if new_name:
+                    con.execute("UPDATE agents SET name = ? WHERE agent_id = ?", (new_name, aid))
+                if "description" in body:
+                    con.execute("UPDATE agents SET description = ? WHERE agent_id = ?", (str(body.get("description") or ""), aid))
+                return {"code": 0, "ok": True, "data": {"agent_id": aid, "name": new_name}}
+
+            if route == "/v3/meta/asset/update":
+                asid = str(body.get("asset_id") or "").strip()
+                new_name = str(body.get("name") or "").strip()
+                if asid:
+                    con.execute(
+                        "INSERT INTO assets(asset_id, name, updated_at) VALUES (?, ?, ?) ON CONFLICT(asset_id) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at",
+                        (asid, new_name, _now()),
+                    )
+                return {"code": 0, "ok": True, "data": {"asset_id": asid, "name": new_name}}
 
             if route == "/v3/meta/agent/list":
                 rows = [dict(r) for r in con.execute("SELECT * FROM agents WHERE team_id = ?", (team_id,)).fetchall()]
-                return {"code": 0, "ok": True, "data": {"items": rows}}
+                return {"code": 0, "ok": True, "data": {"items": rows, "agents": rows}}
 
             if route == "/v3/core/read":
                 row = con.execute("SELECT core_memory FROM agents WHERE agent_id = ?", (agent_id,)).fetchone()

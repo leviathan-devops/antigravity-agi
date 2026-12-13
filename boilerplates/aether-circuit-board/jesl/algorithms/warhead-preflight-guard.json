@@ -1,0 +1,140 @@
+{
+  "$schema": "trident-workflow-v1",
+  "meta": {
+    "name": "warhead-preflight-guard",
+    "tier": 1,
+    "description": "H-HOOKS 1 (preflight-guard warhead): W-0 Wave 8 tool-level refusal before dispatch. Each dispatch requires three preflight inputs present: the spec-card (normalized spec section), the disjoint roster (no shared files across desks), and the executable gates (every wave gate carries its tokens). The gate asserts count >= inputs plus per-input present eq true plus per-input source eq plus pairwise source ne (disjointness). Tamper twin: strip a design input (present false + source blank) -> gate FAILs exit 1 naming results.N.present with expected vs actual. Fully CLI-castable (no extra caps).",
+    "slots": [
+      {
+        "id": "work-slot",
+        "kind": "parallel",
+        "instruction": "[WORK SLOT] Replace 'scenarios' parallel items with your dispatch preflight inputs (each an object with input/present/source: input names the design piece, present is true only when the piece exists on disk, source names the file that carries it). Keep the count assertion at the input floor and one ne assertion per input pair: items.length must equal the input count and no two inputs may share a source file."
+      },
+      {
+        "id": "preflight-law",
+        "kind": "gate",
+        "instruction": "[PREFLIGHT LAW] Fail-closed: a missing design input (present false or source blank) FAILs its eq assert at run (exit 1, anchor names results.N.present or results.N.source with expected vs actual). A dispatch without its spec-card, its disjoint roster, or its executable gates never passes silently. Prove the tamper FAIL with a live negative cast before shipping variants."
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "scenarios",
+      "type": "parallel",
+      "config": {
+        "items": [
+          {
+            "input": "spec-card",
+            "present": true,
+            "source": "fixtures/spec-frag-01.md"
+          },
+          {
+            "input": "roster-disjoint",
+            "present": true,
+            "source": "jesl/algorithms/warhead-plan-gate.json"
+          },
+          {
+            "input": "gates-executable",
+            "present": true,
+            "source": "jesl/algorithms/warhead-roster-guard.json"
+          }
+        ]
+      }
+    },
+    {
+      "id": "gate",
+      "type": "gate",
+      "config": {
+        "asserts": [
+          {
+            "path": "$.count",
+            "op": "ge",
+            "value": 3
+          },
+          {
+            "path": "$.results.0.input",
+            "op": "eq",
+            "value": "spec-card"
+          },
+          {
+            "path": "$.results.1.input",
+            "op": "eq",
+            "value": "roster-disjoint"
+          },
+          {
+            "path": "$.results.2.input",
+            "op": "eq",
+            "value": "gates-executable"
+          },
+          {
+            "path": "$.results.0.present",
+            "op": "eq",
+            "value": true
+          },
+          {
+            "path": "$.results.1.present",
+            "op": "eq",
+            "value": true
+          },
+          {
+            "path": "$.results.2.present",
+            "op": "eq",
+            "value": true
+          },
+          {
+            "path": "$.results.0.source",
+            "op": "eq",
+            "value": "fixtures/spec-frag-01.md"
+          },
+          {
+            "path": "$.results.1.source",
+            "op": "eq",
+            "value": "jesl/algorithms/warhead-plan-gate.json"
+          },
+          {
+            "path": "$.results.2.source",
+            "op": "eq",
+            "value": "jesl/algorithms/warhead-roster-guard.json"
+          },
+          {
+            "path": "$.results.1.source",
+            "op": "ne",
+            "value": "fixtures/spec-frag-01.md"
+          },
+          {
+            "path": "$.results.2.source",
+            "op": "ne",
+            "value": "fixtures/spec-frag-01.md"
+          },
+          {
+            "path": "$.results.2.source",
+            "op": "ne",
+            "value": "jesl/algorithms/warhead-plan-gate.json"
+          }
+        ]
+      }
+    },
+    {
+      "id": "sink",
+      "type": "journal-sink"
+    }
+  ],
+  "edges": [
+    {
+      "from": "scenarios",
+      "to": "gate",
+      "via": "count"
+    },
+    {
+      "from": "scenarios",
+      "to": "gate",
+      "via": "results"
+    },
+    {
+      "from": "gate",
+      "to": "sink",
+      "via": "preflightOut"
+    }
+  ],
+  "vars": {}
+}

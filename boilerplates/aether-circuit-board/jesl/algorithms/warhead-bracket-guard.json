@@ -1,0 +1,70 @@
+{
+  "$schema": "trident-workflow-v1",
+  "meta": {
+    "name": "warhead-bracket-guard",
+    "tier": 2,
+    "description": "LIVE EXAMPLE 3 (generation-guard warhead): bracket-prompt generates ONLY within bracket.contract, claim-gate adjudicates the shipped fixture output. TIER LAW (fail-closed): a tier-1 variant of this card without a bracket contract is REFUSED at cast ([JESL TIER-VIOLATION]); a tier-2 generation node without bracket.contract is REFUSED ([JESL UNBRACKETED-GENERATION]). Unbracketed generation never passes silently.",
+    "slots": [
+      {
+        "id": "work-slot",
+        "kind": "pipeline",
+        "instruction": "[WORK SLOT] Replace 'bracket-prompt' pipeline steps with your bracketed generation logic. Keep class=generation + bracket.contract: the contract names the output schema and the claim-gate preSource fixture must be a shipped instance of it."
+      },
+      {
+        "id": "tier-law",
+        "kind": "pipeline",
+        "instruction": "[TIER LAW] Fail-closed: tier 1 + generation class = REFUSED ([JESL TIER-VIOLATION]); tier 2 + generation without bracket.contract = REFUSED ([JESL UNBRACKETED-GENERATION]). Prove both refusals with live casts before shipping variants."
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "gateA",
+      "type": "gate"
+    },
+    {
+      "id": "bracket-prompt",
+      "type": "pipeline",
+      "class": "generation",
+      "bracket": {
+        "contract": "fixtures/warhead-bracket-output.json"
+      },
+      "config": {}
+    },
+    {
+      "id": "claim",
+      "type": "claim-gate",
+      "config": {
+        "subject": "warhead.bracket.claim",
+        "preSource": {
+          "filePath": "fixtures/warhead-bracket-output.json",
+          "payload": {
+            "note": "bracketed generation output shipped before the claim"
+          }
+        }
+      }
+    },
+    {
+      "id": "sink",
+      "type": "journal-sink"
+    }
+  ],
+  "edges": [
+    {
+      "from": "gateA",
+      "to": "bracket-prompt",
+      "via": "bracketSeed"
+    },
+    {
+      "from": "bracket-prompt",
+      "to": "claim",
+      "via": "promptOut"
+    },
+    {
+      "from": "claim",
+      "to": "sink",
+      "via": "claimOut"
+    }
+  ],
+  "vars": {}
+}

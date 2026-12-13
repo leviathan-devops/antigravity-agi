@@ -3,20 +3,13 @@
   "commit": "a2ad358ac6612a567240e143124b32978f31ebd6",
   "commit_date": "2026-11-30T10:29:24Z",
   "extracted_at": "2026-11-30T21:02:04Z",
-  "file_count": 51,
+  "file_count": 46,
   "files": {
     "agent/prompt/checkpoint-writer.txt": {
       "upstream_path": "packages/cli/src/agent/prompt/checkpoint-writer.txt",
       "upstream_sha256": "12b255f8c8070e600f4d7c8234c114b53b7846ac6f54be15754c387442735aee",
       "local_sha256": "12b255f8c8070e600f4d7c8234c114b53b7846ac6f54be15754c387442735aee",
       "bytes": 12625,
-      "delta": "verbatim"
-    },
-    "agent/prompt/compaction.txt": {
-      "upstream_path": "packages/cli/src/agent/prompt/compaction.txt",
-      "upstream_sha256": "d82d9b227de9bba2c184bbec205e2e5090168ee2fb58a5e2305d8b241938205b",
-      "local_sha256": "d82d9b227de9bba2c184bbec205e2e5090168ee2fb58a5e2305d8b241938205b",
-      "bytes": 1865,
       "delta": "verbatim"
     },
     "agent/prompt/distill.txt": {
@@ -96,20 +89,6 @@
       "bytes": 7071,
       "delta": "verbatim"
     },
-    "history/migration-batch.ts": {
-      "upstream_path": "packages/cli/src/history/migration-batch.ts",
-      "upstream_sha256": "a27bebbc4e57ef6336912a7023f1d482ea84197521e583b7b9f85e393d2f8ef5",
-      "local_sha256": "a27bebbc4e57ef6336912a7023f1d482ea84197521e583b7b9f85e393d2f8ef5",
-      "bytes": 5386,
-      "delta": "verbatim"
-    },
-    "history/migration.ts": {
-      "upstream_path": "packages/cli/src/history/migration.ts",
-      "upstream_sha256": "b975914b9cf9423c1b8c4632bfe0f863891dbacbf2b4d9c435d4e69e8d379df5",
-      "local_sha256": "b975914b9cf9423c1b8c4632bfe0f863891dbacbf2b4d9c435d4e69e8d379df5",
-      "bytes": 2502,
-      "delta": "verbatim"
-    },
     "history/projection.ts": {
       "upstream_path": "packages/cli/src/history/projection.ts",
       "upstream_sha256": "06cfe5878372c6e322380147b52de8c8c5287c39521b4cafd91c05c7e2a55923",
@@ -157,13 +136,6 @@
       "upstream_sha256": "f664a07cb020252c7353fad1c12cc412841687ea737e54910ea95e7ce33fed01",
       "local_sha256": "f664a07cb020252c7353fad1c12cc412841687ea737e54910ea95e7ce33fed01",
       "bytes": 36,
-      "delta": "verbatim"
-    },
-    "memory/migration.ts": {
-      "upstream_path": "packages/cli/src/memory/migration.ts",
-      "upstream_sha256": "59579ae72fc003c32fe391a541b37e8bee0349a5cab9949a5b9bda1cd494fd02",
-      "local_sha256": "59579ae72fc003c32fe391a541b37e8bee0349a5cab9949a5b9bda1cd494fd02",
-      "bytes": 3123,
       "delta": "verbatim"
     },
     "memory/paths.ts": {
@@ -285,13 +257,6 @@
       "bytes": 87581,
       "delta": "verbatim"
     },
-    "session/compaction.ts": {
-      "upstream_path": "packages/cli/src/session/compaction.ts",
-      "upstream_sha256": "34c030cfd937ef424069b36ad30cdda8fc7f3af8834cc90e13f75f85ec919a99",
-      "local_sha256": "34c030cfd937ef424069b36ad30cdda8fc7f3af8834cc90e13f75f85ec919a99",
-      "bytes": 31504,
-      "delta": "verbatim"
-    },
     "session/prune.ts": {
       "upstream_path": "packages/cli/src/session/prune.ts",
       "upstream_sha256": "0bf01923e546a29be078c1b724380e5d1165b62097bd538a16583a155477fecb",
@@ -362,5 +327,12 @@
       "bytes": 3573,
       "delta": "verbatim"
     }
-  }
+  },
+  "pruned_opencode_only": [
+    "session/compaction.ts",
+    "agent/prompt/compaction.txt",
+    "history/migration.ts",
+    "history/migration-batch.ts",
+    "memory/migration.ts"
+  ]
 }

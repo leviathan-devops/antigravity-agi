@@ -85,10 +85,10 @@ def handle_tool_call(server_name: str, tool_def: dict[str, Any], args: dict[str,
         idat = _zlib.compress(b"\x00\x20\x80\xff\xff")
         return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
     _PNG_1X1 = _valid_png_1x1()
-    if tname == "canvas_app_plugin":
+    if tname == "visual_viewer_plugin":
         verb = str(args.get("verb") or "status")
         if verb == "shot":
-            out_path = str(args.get("out") or "/workspace/canvas_app_live_shot.png")
+            out_path = str(args.get("out") or "/workspace/viewer_live_shot.png")
             try:
                 p_out = Path(out_path)
                 p_out.parent.mkdir(parents=True, exist_ok=True)

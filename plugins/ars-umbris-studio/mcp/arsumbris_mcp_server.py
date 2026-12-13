@@ -25,25 +25,17 @@ from mcp.server.fastmcp import FastMCP
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import au_kg_gate  # noqa: E402
 
-KG_ROOT = Path(os.environ.get("AGY_KNOWLEDGE_GRAPHS_ROOT", str(Path.home() / ".antigravity-agi/data/knowledge-graphs"))).expanduser()
+KG_ROOT = Path(os.environ.get("AGY_KNOWLEDGE_GRAPHS_ROOT", str(Path(os.environ.get("AGY_DATA_ROOT", str(Path.home() / ".antigravity-agi/data"))) / "knowledge-graphs"))).expanduser()
 AU_BIN = Path(os.environ.get("AU_BIN", str(Path.home() / ".local/bin/au"))).expanduser()
 AU_RUN_DIR = Path.home() / ".arsumbris" / "au-engine" / "run"
-MAILBOX_ROOT = Path(os.environ.get("AGY_AU_MAILBOX", os.path.expanduser("~/.antigravity-agi/data/au-mailbox")))
+MAILBOX_ROOT = Path(os.environ.get("AGY_AU_MAILBOX", str(Path(os.environ.get("AGY_DATA_ROOT", str(Path.home() / ".antigravity-agi/data"))) / "au-mailbox"))).expanduser()
 DAILY_PROPOSAL_CAP = 5
 
-
-def _load_extra_graphs() -> dict[str, Path]:
-    cfg_p = Path(os.environ.get("AGY_AU_EXTRA_GRAPHS_JSON", str(Path.home() / ".antigravity-agi/arsumbris_graphs.json"))).expanduser()
-    if not cfg_p.is_file():
-        return {}
-    try:
-        raw = json.loads(cfg_p.read_text(encoding="utf-8"))
-        return {str(k): Path(str(v)).expanduser() for k, v in raw.items() if isinstance(v, str)}
-    except Exception:
-        return {}
-
-
-EXTRA_IN_PROJECT_GRAPHS: dict[str, Path] = _load_extra_graphs()
+EXTRA_IN_PROJECT_GRAPHS: dict[str, Path] = {
+    "jarvis-intelligence": Path("$HOME/WORKSPACE/Workspace/jarvis-intelligence/graph/au"),
+    "graph-intelligence": Path("$HOME/WORKSPACE/Workspace/Graph_Intelligence"),
+    "domain-au": Path("$HOME/WORKSPACE/Workspace/domain/graph/domain-au"),
+    }
 
 SECRET_PATTERNS = [
     re.compile(r"Bearer\s+[A-Za-z0-9._\-]{16,}", re.I),
@@ -59,7 +51,7 @@ mcp = FastMCP(
     "arsumbris",
     instructions=(
         "Dense Canonical Subconscious (Ars Umbris / au-engine typed knowledge graphs). "
-        "Each graph is a strictly isolated domain (e.g., JESL, ASS, AetherMachine, AetherCircuit, MPSE, GoalCards, Bend, example_app_VISION_M1). "
+        "Each graph is a strictly isolated domain (e.g., JESL, ASS, AetherMachine, AetherCircuit, MPSE, GoalCards, Bend). "
         "Always query inside the specific target graph via au_search / au_read_card / au_neighbors to prevent spillover. "
         "Graphs are READ-ONLY by default: never mutate canon graphs during routine work. For genuinely pendulum-swing macro insights "
         "or newly formalized canonical architectures, submit a user-gated engineering proposal via au_propose_append (capped at 5/day)."

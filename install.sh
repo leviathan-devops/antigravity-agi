@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Antigravity AGI — Cross-Platform Idempotent Installer (macOS / Linux / WSL2)
-# 100% Native Google Gemini Antigravity Stack · System One Decision Kernels Only · Zero Claude
+# Antigravity AGI v1.1.0 — Cross-Platform Idempotent Installer (macOS / Linux / WSL2)
+# 100% Native Google Gemini Antigravity Stack · System One Decision Kernels Only · Zero Claude · Empty Shell DBs
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,6 +23,7 @@ DRY_RUN=0
 VERIFY_ONLY=0
 START_SERVICES=1
 SKIP_VENV=0
+SKIP_UPSTREAM=0
 
 usage() {
   cat <<EOF
@@ -32,13 +33,14 @@ Options:
   --workspace <dir>           User projects directory (default: ~/Workspace)
   --data-root <dir>           Multi-Brain data directory (default: ~/.antigravity-agi/data)
   --gemini-config <dir>       Antigravity config dir (default: ~/.gemini/config)
-  --systemone-backend <name>  gemini-decisions | cloudflare-workers-ai | deepseek-decisions | openrouter-sys1 | deterministic-test
+  --systemone-backend <name>  gemini-decisions (default) | cloudflare-clef | cloudflare-workers-ai | typesafe-jev | deepseek-decisions | openrouter-sys1 | deterministic-test
   --systemone-model <id>      Override System One decision model ID (Claude/Anthropic strictly refused)
   --systemone-port <port>     Local System One proxy port (default: 8090)
   --brain1-mode <mode>        lite-sqlite (zero-Docker default) | docker
   --brain1-port <port>        Local Brain-1 HTTP port (default: 8420)
-  --skip-services             Install files & schemas without starting background services
+  --skip-services             Install files & empty-shell schemas without starting background services
   --skip-venv                 Skip creating ~/.antigravity-agi/venv (use system python3)
+  --skip-upstream             Skip auto-cloning upstream companion plugins (agy-powertools, superpowers, agy-fast)
   --dry-run                   Print planned actions without writing files
   --verify                    Run doctor.py verification only
   -h, --help                  Show help
@@ -57,6 +59,7 @@ while [[ $# -gt 0 ]]; do
     --brain1-port) BRAIN1_PORT="${2:-}"; shift 2 ;;
     --skip-services) START_SERVICES=0; shift ;;
     --skip-venv) SKIP_VENV=1; shift ;;
+    --skip-upstream) SKIP_UPSTREAM=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --verify) VERIFY_ONLY=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -74,14 +77,21 @@ if [[ "$VERIFY_ONLY" -eq 1 ]]; then
   exec python3 "$REPO_ROOT/doctor.py" --agi-home "$AGI_HOME" --data-root "$DATA_ROOT" --gemini-config "$GEMINI_CFG" --workspace "$WORKSPACE_DIR"
 fi
 
-# Resolve default model for chosen System One backend
+# Canonicalize backend alias & resolve default model
+case "$SYS1_BACKEND" in
+  cloudflare-workers-ai|cloudflare|clef) SYS1_BACKEND="cloudflare-clef" ;;
+  gemini)                                SYS1_BACKEND="gemini-decisions" ;;
+  typesafe|jev)                          SYS1_BACKEND="typesafe-jev" ;;
+esac
+
 if [[ -z "$SYS1_MODEL" ]]; then
   case "$SYS1_BACKEND" in
-    gemini-decisions)      SYS1_MODEL="gemini-2.5-flash-lite" ;;
-    cloudflare-workers-ai) SYS1_MODEL="@cf/meta/llama-3.1-8b-instruct-fast" ;;
-    deepseek-decisions)    SYS1_MODEL="deepseek-chat" ;;
-    openrouter-sys1)       SYS1_MODEL="google/gemini-2.5-flash-lite" ;;
-    deterministic-test)    SYS1_MODEL="deterministic-sys1-v1" ;;
+    gemini-decisions)   SYS1_MODEL="gemini-decision-1" ;;
+    cloudflare-clef)    SYS1_MODEL="@cf/cloudflare/clef-2" ;;
+    typesafe-jev)       SYS1_MODEL="jev-latest" ;;
+    deepseek-decisions) SYS1_MODEL="deepseek-chat" ;;
+    openrouter-sys1)    SYS1_MODEL="google/gemini-2.5-flash-lite" ;;
+    deterministic-test) SYS1_MODEL="deterministic-sys1-v1" ;;
     *) echo "Unsupported --systemone-backend: $SYS1_BACKEND" >&2; exit 2 ;;
   esac
 fi
@@ -99,11 +109,11 @@ if [[ -z "$NODE_BIN" ]]; then
   NODE_BIN="/usr/bin/env node"
 fi
 
-echo "=== Antigravity AGI Installer ==="
+echo "=== Antigravity AGI Installer (v1.1.0) ==="
 echo "  OS / Arch:         ${OS_NAME} / ${ARCH_NAME}"
 echo "  AGI Home:          ${AGI_HOME}"
 echo "  Workspace Dir:     ${WORKSPACE_DIR}"
-echo "  Data Root:         ${DATA_ROOT}"
+echo "  Data Root:         ${DATA_ROOT} (ALL databases & graphs initialized as EMPTY SHELLS)"
 echo "  Gemini Config:     ${GEMINI_CFG}"
 echo "  System One (:8090): ${SYS1_BACKEND} (${SYS1_MODEL}) on port ${SYS1_PORT}"
 echo "  Brain-1 (:8420):   ${BRAIN1_MODE} on port ${BRAIN1_PORT}"
@@ -113,10 +123,10 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   exit 0
 fi
 
-# 1. Create clean directory layout & back up existing user configs (portable across macOS/Linux/Docker/bwrap)
+# 1. Create clean directory layout & back up existing user configs
 TS="$(date +%Y%m%d-%H%M%S)"
 BACKUP_DIR="$AGI_HOME/backups/$TS"
-mkdir -p "$AGI_HOME" "$AGI_HOME/tools" "$AGI_HOME/systemone" "$AGI_HOME/brains" "$AGI_HOME/logs" "$BACKUP_DIR"
+mkdir -p "$AGI_HOME" "$AGI_HOME/tools" "$AGI_HOME/boilerplates" "$AGI_HOME/systemone" "$AGI_HOME/brains" "$AGI_HOME/logs" "$BACKUP_DIR"
 mkdir -p "$GEMINI_CFG/plugins" "$GEMINI_CFG/skills" "$GEMINI_CFG/state" "$LOCAL_BIN" "$WORKSPACE_DIR" "$DATA_ROOT"
 
 for f in AGENTS.md GEMINI.md config.json mcp_config.json; do
@@ -165,7 +175,7 @@ if [[ "$SKIP_VENV" -eq 0 ]]; then
 fi
 echo "  MCP Python:        ${VENV_PYTHON}"
 
-# 2. Copy System One proxy, Brains scripts, Standalone Tools, Plugins, Skills, and CLIs
+# 2. Copy System One proxy, Brains scripts, Boilerplates, Standalone Tools, Plugins, Skills, and CLIs
 copy_tree() {
   local src="$1" dst="$2"
   mkdir -p "$dst"
@@ -183,17 +193,75 @@ copy_tree "$REPO_ROOT/systemone" "$AGI_HOME/systemone"
 copy_tree "$REPO_ROOT/brains" "$AGI_HOME/brains"
 copy_tree "$REPO_ROOT/docker" "$AGI_HOME/docker"
 copy_tree "$REPO_ROOT/tools" "$AGI_HOME/tools"
+if [[ -d "$REPO_ROOT/boilerplates" ]]; then
+  copy_tree "$REPO_ROOT/boilerplates" "$AGI_HOME/boilerplates"
+fi
 cp -f "$REPO_ROOT/doctor.py" "$AGI_HOME/doctor.py"
 cp -f "$REPO_ROOT/uninstall.sh" "$AGI_HOME/uninstall.sh"
 chmod +x "$AGI_HOME/doctor.py" "$AGI_HOME/uninstall.sh" "$AGI_HOME/systemone/systemone_api_proxy.py" "$AGI_HOME/brains/init_brains.py" "$AGI_HOME/brains/brain1_lite_server.py"
-chmod +x "$AGI_HOME/tools/ripwire-mcp/ripwire_mcp_wrapper.sh" "$AGI_HOME/tools/agent-computer/computer" 2>/dev/null || true
+chmod +x "$AGI_HOME/tools/ripwire-mcp/ripwire_mcp_wrapper.sh" "$AGI_HOME/tools/agent-computer/computer" "$AGI_HOME/tools/agy-container-test/theatricality_gate.py" "$AGI_HOME/boilerplates/jesl-judge-card/run_jesl_card.py" 2>/dev/null || true
 
-# Copy all 13 Lock-1 custom plugins (preserving any other unrelated user plugins)
+# Copy all 11 Lock-1 production custom plugins (preserving unrelated user plugins)
 for pdir in "$REPO_ROOT/plugins/"*; do
   [[ -d "$pdir" ]] || continue
   pname="$(basename "$pdir")"
   copy_tree "$pdir" "$GEMINI_CFG/plugins/$pname"
 done
+
+# Point installed plugin-bundled Python MCP configs at resolved VENV_PYTHON so fresh macOS/Linux machines work immediately
+python3 - "$GEMINI_CFG/plugins" "$VENV_PYTHON" <<'PY'
+import json, sys
+from pathlib import Path
+
+plugs_root = Path(sys.argv[1])
+venv_py = sys.argv[2]
+for mp in plugs_root.glob("*/mcp_config.json"):
+    try:
+        obj = json.loads(mp.read_text(encoding="utf-8"))
+        changed = False
+        for spec in (obj.get("mcpServers") or {}).values():
+            if isinstance(spec, dict) and spec.get("command") == "python3":
+                spec["command"] = venv_py
+                changed = True
+        if changed:
+            mp.write_text(json.dumps(obj, indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+PY
+
+# 2b. Optionally clone/update actively used live upstream companion plugins (agy-powertools, superpowers, agy-fast)
+INSTALLED_UPSTREAM=()
+if [[ "$SKIP_UPSTREAM" -eq 0 ]] && command -v git >/dev/null 2>&1; then
+  echo "=== Syncing Live Upstream Companion Plugins (agy-powertools, superpowers, agy-fast) ==="
+  while IFS=$'\t' read -r uslug urepo; do
+    [[ -n "$uslug" && -n "$urepo" ]] || continue
+    udst="$GEMINI_CFG/plugins/$uslug"
+    if [[ -d "$udst/.git" ]]; then
+      if git -C "$udst" pull --ff-only >/dev/null 2>&1; then
+        echo "  Updated upstream plugin: $uslug"
+        INSTALLED_UPSTREAM+=("$uslug")
+      else
+        echo "  WARNING: Could not fast-forward $uslug (keeping existing local copy)" >&2
+        INSTALLED_UPSTREAM+=("$uslug")
+      fi
+    elif [[ -d "$udst" ]]; then
+      echo "  Preserved existing plugin: $uslug"
+      INSTALLED_UPSTREAM+=("$uslug")
+    else
+      if git clone --depth 1 "$urepo" "$udst" >/dev/null 2>&1; then
+        echo "  Installed upstream plugin: $uslug ($urepo)"
+        INSTALLED_UPSTREAM+=("$uslug")
+      else
+        echo "  WARNING: Offline or unreachable cloning $uslug ($urepo) — install later via git clone" >&2
+      fi
+    fi
+  done < <(python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+for item in (d.get("upstreamPlugins") or []):
+    print(item["slug"] + "\t" + item["repo"])
+' "$REPO_ROOT/config/plugins_enable.json")
+fi
 
 # Copy all curated universal production skills (preserving any user custom skills)
 for sdir in "$REPO_ROOT/skills/"*; do
@@ -202,7 +270,7 @@ for sdir in "$REPO_ROOT/skills/"*; do
   copy_tree "$sdir" "$GEMINI_CFG/skills/$sname"
 done
 
-# Copy core CLIs into ~/.local/bin
+# Copy core CLIs into ~/.local/bin (incl. theatricality-gate)
 for cli in "$REPO_ROOT/bin/"*; do
   [[ -f "$cli" ]] || continue
   cname="$(basename "$cli")"
@@ -226,6 +294,7 @@ cfg = {
     "systemone": {
         "backend": s1_be,
         "model": s1_mod,
+        "extract_model": "@cf/cloudflare/clairic",
         "host": "127.0.0.1",
         "port": int(s1_port),
         "timeout_sec": 12.0,
@@ -245,9 +314,14 @@ if not sec_path.exists():
     sec_path.write_text(
         "# Local System One Decision Kernel API Keys (chmod 600 — NEVER commit!)\n"
         "# Only ONE backend key is needed depending on your chosen System One provider:\n"
+        "# Default (Google Gemini Decisions API — model gemini-decision-1):\n"
         "# GEMINI_API_KEY=\n"
+        "# Cloudflare Workers AI (Clef 2 decision model + Clairic extraction model):\n"
         "# CF_ACCOUNT_ID=\n"
         "# CF_API_TOKEN=\n"
+        "# Direct TypeSafe AI (Jev System One model):\n"
+        "# TYPESAFE_API_KEY=\n"
+        "# Optional classifiers:\n"
         "# DEEPSEEK_API_KEY=\n"
         "# OPENROUTER_API_KEY=\n",
         encoding="utf-8",
@@ -256,7 +330,8 @@ if not sec_path.exists():
 PY
 
 # 4. Render AGENTS.md, GEMINI.md, merge mcp_config.json, and merge REAL Antigravity config.json schema (plugins + sidecars)
-python3 - "$REPO_ROOT" "$AGI_HOME" "$WORKSPACE_DIR" "$DATA_ROOT" "$GEMINI_CFG" "$PYTHON_BIN" "$VENV_PYTHON" "$NODE_BIN" "$BUN_BIN" "$GRAPHIFY_BIN" <<'PY'
+UPSTREAM_CSV="$(IFS=,; echo "${INSTALLED_UPSTREAM[*]:-}")"
+python3 - "$REPO_ROOT" "$AGI_HOME" "$WORKSPACE_DIR" "$DATA_ROOT" "$GEMINI_CFG" "$PYTHON_BIN" "$VENV_PYTHON" "$NODE_BIN" "$BUN_BIN" "$GRAPHIFY_BIN" "$UPSTREAM_CSV" <<'PY'
 import json, sys, uuid
 from pathlib import Path
 
@@ -265,7 +340,8 @@ agi_home = Path(sys.argv[2])
 ws = sys.argv[3]
 data_root = sys.argv[4]
 gcfg = Path(sys.argv[5])
-py_bin, venv_py, node_bin, bun_bin, graphify_bin = sys.argv[6:11]
+py_bin, venv_py, node_bin, bun_bin, graphify_bin, upstream_csv = sys.argv[6:12]
+upstream_installed = [x for x in upstream_csv.split(",") if x]
 
 repls = {
     "{{HOME}}": str(Path.home()),
@@ -317,7 +393,7 @@ if cfg_path.is_file():
 plugins_map = cur_cfg.get("plugins")
 if not isinstance(plugins_map, dict):
     plugins_map = {}
-for slug in enable_spec.get("plugins") or []:
+for slug in list(enable_spec.get("plugins") or []) + upstream_installed:
     entry = plugins_map.get(slug) if isinstance(plugins_map.get(slug), dict) else {}
     entry["enabled"] = True
     plugins_map[slug] = entry
@@ -337,7 +413,7 @@ cur_cfg["sidecars"] = sidecars_map
 cfg_path.write_text(json.dumps(cur_cfg, indent=2) + "\n", encoding="utf-8")
 PY
 
-# 5. Initialize all 5 Multi-Brain substrates CLEAN & BLANK (schema only, zero personal data)
+# 5. Initialize all 5 Multi-Brain substrates CLEAN & BLANK (EMPTY SHELLS — schema only, zero personal data)
 python3 "$AGI_HOME/brains/init_brains.py" \
   --data-root "$DATA_ROOT" \
   --gemini-config "$GEMINI_CFG" \
@@ -447,7 +523,6 @@ UNIT
       fi
       sleep 1
     fi
-    # Never trust systemctl exit code blindly — probe real /health and fall back to direct launch if unreachable
     if ! "$PYTHON_BIN" -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${SYS1_PORT}/health', timeout=0.5)" >/dev/null 2>&1; then
       AGY_AGI_HOME="$AGI_HOME" setsid "$PYTHON_BIN" "$AGI_HOME/systemone/systemone_api_proxy.py" </dev/null >"$AGI_HOME/logs/systemone.log" 2>"$AGI_HOME/logs/systemone.err.log" &
       echo $! > "$AGI_HOME/systemone.pid"

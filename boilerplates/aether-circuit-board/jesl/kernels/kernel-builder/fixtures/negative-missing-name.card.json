@@ -1,0 +1,85 @@
+{
+  "$schema": "trident-workflow-v1",
+  "meta": {
+    "name": "kernel-builder",
+    "tier": 1,
+    "description": "Master Kernel: blueprint card in -> complete custom kernel out, recursively validated in-process"
+  },
+  "nodes": [
+    {
+      "id": "seed",
+      "type": "gate"
+    },
+    {
+      "id": "emit",
+      "type": "shell-exec",
+      "config": {
+        "cmd": "bun run kernels/kernel-builder/emit.ts kernels/kernel-builder/fixtures/negative-missing-name.json",
+        "timeoutMs": 30000
+      }
+    },
+    {
+      "id": "validate",
+      "type": "workflow-machine",
+      "config": {
+        "workflowKey": "stdout"
+      }
+    },
+    {
+      "id": "assert-sub",
+      "type": "gate",
+      "config": {
+        "asserts": [
+          {
+            "path": "$.verdict",
+            "op": "eq",
+            "value": "PASS"
+          }
+        ]
+      }
+    },
+    {
+      "id": "receipt",
+      "type": "triplet-writer",
+      "config": {
+        "triplet": {
+          "pattern": "kernel-builder.built",
+          "state": "PASS",
+          "anchor": "kernel-builder:recursive-cast-green"
+        }
+      }
+    },
+    {
+      "id": "sink",
+      "type": "journal-sink"
+    }
+  ],
+  "edges": [
+    {
+      "from": "seed",
+      "to": "emit",
+      "via": "seed"
+    },
+    {
+      "from": "emit",
+      "to": "validate",
+      "via": "stdout"
+    },
+    {
+      "from": "validate",
+      "to": "assert-sub",
+      "via": "verdict"
+    },
+    {
+      "from": "assert-sub",
+      "to": "receipt",
+      "via": "gate"
+    },
+    {
+      "from": "receipt",
+      "to": "sink",
+      "via": "data"
+    }
+  ],
+  "vars": {}
+}

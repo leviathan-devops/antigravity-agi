@@ -21,9 +21,17 @@ case "$IN" in
     ;;
 esac
 
-# 2. Invoke Python hook for epoch-markdown / durable-facts / checkpoint / MEMORY / symlink-creation / custom MD_ROOT path-guard checks
+# 1c. Forward subagent/swarm delegation tools to Python hook so PreToolUse registers MiMo task ID & injects actor.checkpoint.txt (AP-06 / TR-16)
 case "$IN" in
-  *epoch-markdown*|*durable-facts*|*checkpoint.md*|*checkpoint-*.md*|*.raw-extract-trace*|*MEMORY.md*|*"ln -s"*|*os.symlink*|*os.rename*|*".rename("*|*shutil.*)
+  *invoke_subagent*|*send_message*|*swarm*)
+    printf '%s' "$IN" | python3 ./scripts/epochseal_continuity_hook.py pre-tool-use
+    exit $?
+    ;;
+esac
+
+# 2. Invoke Python hook for epoch-markdown / durable-facts / checkpoint / MEMORY / notes / progress / symlink-creation / custom MD_ROOT path-guard checks
+case "$IN" in
+  *epoch-markdown*|*durable-facts*|*checkpoint.md*|*checkpoint-*.md*|*.raw-extract-trace*|*MEMORY.md*|*notes.md*|*progress.md*|*"ln -s"*|*os.symlink*|*os.rename*|*".rename("*|*shutil.*)
     printf '%s' "$IN" | python3 ./scripts/epochseal_continuity_hook.py pre-tool-use
     exit $?
     ;;

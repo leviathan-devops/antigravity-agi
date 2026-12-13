@@ -1,63 +1,71 @@
 #!/usr/bin/env bun
 /**
- * EpochSeal v6.0 — Official MiMo-Code Memory OS Fast Bun CLI (<40ms cold).
+ * EpochSeal v6.3 — Official MiMo-Code Memory OS CLI (46/46 Unmodified Upstream Core).
  *
  * Strictly emits single-line JSON on stdout:
  *   exit 0 -> OK
  *   exit 2 -> domain refusal token (PATH_GUARD_VIOLATION, WRITE_GATE_REFUSED, SUBAGENT_PROGRESS_INCOMPLETE)
  *   exit 1 -> internal error
+ *
+ * Zero single-line CLI print scripting; zero regex engine substitutes; zero silent exception swallows.
  */
 import * as fs from "fs"
 import * as path from "path"
 import * as os from "os"
-import { createHash } from "crypto"
+import { Effect } from "effect"
 
 import { Token } from "./util"
-import { readBudgetedSectionAware } from "./session/budgeted-read"
-import { validateProgress } from "./session/checkpoint-validator"
+import { validateProgress, validateSnapshot } from "./session/checkpoint-validator"
 import { assertAgentWriteSandbox, assertMemoryWriteAllowed } from "./tool/memory-path-guard"
 import { isMemoryWriteEnabled } from "./memory/write-gate"
 import { resolveProjectId } from "./memory/paths"
+import { SessionCheckpoint } from "./session/checkpoint"
+import { defaultThresholdsFor, resolveThresholds } from "./session/prune"
+import { serializeTrajectoryMessages } from "./session/trajectory"
+import {
+  AUTO_DREAM_TITLE,
+  AUTO_DISTILL_TITLE,
+  DREAM_TASK,
+  DISTILL_TASK,
+  shouldAutoDream,
+  shouldAutoDistill,
+} from "./session/auto-dream"
+import { checkpointPath, memoryPath, notesPath, progressPath } from "./session/checkpoint-paths"
+import { SubagentProgressCheckerPlugin } from "./plugin/subagent-progress-checker"
 import {
   openMemoryDb,
-  openHistoryDb,
   reconcileMemoryDb,
-  searchMemoryDb,
+  searchMemoryService,
   ingestTranscriptToHistoryDb,
-  searchHistoryDb,
-  aroundHistoryDb,
-  getHistoryPartDb,
+  queryHistoryService,
+  loadVerbatimToolDescriptions,
+  loadSubagentActorClause,
+  ensureSessionTemplatesSync,
   getCheckpointWatermark,
+  advanceCheckpointWatermark,
   atomicWriteFileSync,
+  NOTES_TEMPLATE,
 } from "./sqlite-driver"
+import { setMemoryRoot, resolveMimoDataDir } from "./host-shim/global"
+import { Config, setActiveProject, setActiveSession, loadTdaiIdentity } from "./host-shim/config"
+import { Database, MessageV2, resolveTrajectoryDbPath, eq } from "./host-shim/storage"
+import { SessionTable, TaskTable, SessionID, ProjectID } from "./host-shim/schemas"
 import {
-  EpochMemoryEventBus,
+  openAcpSubagentSession,
+  getLastAcpRunTelemetry,
+  setPendingStage1Context,
+  recordExternalAcpActorStart,
+  recordExternalAcpActorFinish,
+} from "./host-shim/actor-spawn"
+import {
+  createProductionEventBus,
   buildMemoryEventEnvelope,
+  computeSha16,
 } from "./memory-event-bus"
-import {
-  writeHydrogenParagonCheckpoint,
-  type CurationVerdictV1,
-  type WriterMode,
-} from "./hydrogen-paragon-writer"
-
-function isSemanticaV7Enabled(): boolean {
-  const envVal = (process.env.AGY_ENABLE_SEMANTICA_V7 || "").trim().toLowerCase()
-  if (envVal === "1" || envVal === "true" || envVal === "yes" || envVal === "on") return true
-  if (envVal === "0" || envVal === "false" || envVal === "no" || envVal === "off") return false
-  const cfgPath = (
-    process.env.AGY_EPOCHSEAL_CONFIG ||
-    path.join(process.env.AGY_STATE_DIR || path.join(os.homedir(), ".gemini", "config", "state"), "epochseal_config.json")
-  ).trim()
-  if (cfgPath && fs.existsSync(cfgPath)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf-8"))
-      if (parsed && typeof parsed === "object" && parsed.enableSemanticaV7 === true) return true
-    } catch {
-      // default Pure-V6 OFF
-    }
-  }
-  return false
-}
+import { writeGraceFallback2888 } from "./grace-fallback-2888"
+import PROMPT_CHECKPOINT_WRITER_VERBATIM from "./agent/prompt/checkpoint-writer.txt"
+import PROMPT_DREAM_VERBATIM from "./agent/prompt/dream.txt"
+import PROMPT_DISTILL_VERBATIM from "./agent/prompt/distill.txt"
 
 export function canonicalProjectSlug(raw: string): string {
   const slug = String(raw || "")
@@ -70,15 +78,14 @@ export function canonicalProjectSlug(raw: string): string {
 
 function resolveRealOrParent(targetPath: string): string {
   const abs = path.resolve(targetPath)
-  try {
+  if (fs.existsSync(abs)) {
     return fs.realpathSync(abs)
-  } catch {
-    try {
-      return path.join(fs.realpathSync(path.dirname(abs)), path.basename(abs))
-    } catch {
-      return abs
-    }
   }
+  const parent = path.dirname(abs)
+  if (fs.existsSync(parent)) {
+    return path.join(fs.realpathSync(parent), path.basename(abs))
+  }
+  return abs
 }
 
 function getProtectedSessionGuardReason(targetPath: string, memoryRoot: string, convId: string, agentName: string): string | null {
@@ -89,7 +96,6 @@ function getProtectedSessionGuardReason(targetPath: string, memoryRoot: string, 
   if (rel === "" && agentName !== "checkpoint-writer") {
     return `Target ${targetPath} is the protected epoch-markdown root directory; direct agent writes are blocked.`
   }
-
   if (/^sessions\/[^/]+\/durable-facts\.md$/i.test(rel)) {
     if (agentName !== "checkpoint-writer") {
       return `Target ${targetPath} is append-only durable-facts.md reserved for checkpoint-writer; direct agent writes are blocked.`
@@ -114,14 +120,6 @@ function getProtectedSessionGuardReason(targetPath: string, memoryRoot: string, 
   }
   return null
 }
-
-const SUBAGENT_PROGRESS_REQUIRED_SECTIONS = [
-  "## §1 Task identity",
-  "## §2 Subagent intent",
-  "## §3 Files and code sections",
-  "## §4 Verbatim commands",
-  "## §5 Outcome and discoveries",
-] as const
 
 const VALUE_TAKING_FLAGS = new Set([
   "query",
@@ -151,9 +149,18 @@ const VALUE_TAKING_FLAGS = new Set([
   "task",
   "transcript",
   "curated-json",
+  "stage1-json",
   "threshold",
   "max-tokens",
+  "window-size",
+  "current-tokens",
   "cc-root",
+  "text",
+  "turn",
+  "summary",
+  "role",
+  "path",
+  "tdai-url",
 ])
 
 function parseFlags(argv: string[]): { cmd: string; flags: Record<string, string | boolean> } {
@@ -201,6 +208,8 @@ function flagBool(flags: Record<string, string | boolean>, key: string, fallback
 }
 
 function defaultMemoryRoot(): string {
+  const envRoot = (process.env.AGY_EPOCH_MARKDOWN_ROOT || "").trim()
+  if (envRoot) return path.resolve(envRoot)
   return path.join(os.homedir(), ".gemini", "config", "state", "epoch-markdown")
 }
 
@@ -208,11 +217,7 @@ function migrateLegacyProjectMemorySync(projectDir: string): string {
   const upper = path.join(projectDir, "MEMORY.md")
   const lower = path.join(projectDir, "memory.md")
   if (!fs.existsSync(upper) && fs.existsSync(lower)) {
-    try {
-      fs.renameSync(lower, upper)
-    } catch {
-      // race harmless
-    }
+    fs.renameSync(lower, upper)
   }
   return upper
 }
@@ -228,6 +233,251 @@ function extractSeePointers(text: string): string[] {
     .filter((l) => /^- See \S+\.md \(\d+/.test(l))
 }
 
+function trimSectionLinesToBudget(
+  header: string,
+  bodyLines: string[],
+  budgetBytes: number,
+  preferTail: boolean,
+): string {
+  const cleanBody = bodyLines.filter((ln, idx, arr) => {
+    const t = ln.trim()
+    if (!t) return idx > 0 && arr[idx - 1].trim().length > 0
+    return true
+  })
+  while (cleanBody.length > 0 && !cleanBody[0].trim()) cleanBody.shift()
+  while (cleanBody.length > 0 && !cleanBody[cleanBody.length - 1].trim()) cleanBody.pop()
+  if (cleanBody.length === 0) return ""
+
+  const full = `${header}\n${cleanBody.join("\n")}`
+  if (Buffer.byteLength(full, "utf-8") <= budgetBytes) return full
+
+  const headerBytes = Buffer.byteLength(header + "\n", "utf-8")
+  const avail = budgetBytes - headerBytes
+  if (avail <= 24) return ""
+
+  if (preferTail) {
+    // Keep newest user inputs / entries from the end, preserving File: line if present
+    const keptRev: string[] = []
+    let used = 0
+    const fileLine = cleanBody[0]?.startsWith("File:") ? cleanBody[0] : ""
+    const fileBytes = fileLine ? Buffer.byteLength(fileLine + "\n", "utf-8") : 0
+    const bodyStart = fileLine ? 1 : 0
+    const tailAvail = Math.max(0, avail - fileBytes)
+    for (let i = cleanBody.length - 1; i >= bodyStart; i--) {
+      const ln = cleanBody[i]
+      if (!ln.trim() && keptRev.length === 0) continue
+      const b = Buffer.byteLength(ln + "\n", "utf-8")
+      if (used + b <= tailAvail) {
+        keptRev.push(ln)
+        used += b
+      } else if (keptRev.length === 0 && tailAvail > 32) {
+        // Single very long verbatim line -> slice tail preserving valid UTF-8
+        const buf = Buffer.from(ln, "utf-8")
+        const slice = buf.subarray(Math.max(0, buf.length - (tailAvail - 4))).toString("utf-8")
+        keptRev.push("…" + slice)
+        break
+      } else {
+        break
+      }
+    }
+    const kept = keptRev.reverse()
+    if (fileLine) kept.unshift(fileLine)
+    const nonEmpty = kept.filter((l) => l.trim().length > 0 && l.trim() !== "<USER_REQUEST>" && l.trim() !== "</USER_REQUEST>")
+    if (nonEmpty.length === 0) return ""
+    return `${header}\n${kept.join("\n").trim()}`
+  }
+
+  // BUG-18: For `# Session checkpoint` with `## §1..§11` subsections, allocate budget across
+  // ALL non-empty subsections proportionally so a large `§5 Current work` NEVER starves
+  // `§7 Discovered knowledge`, `§8 Errors and fixes`, `§9 Live resources`, or `§10 Design decisions` to 0 lines!
+  if (header === "# Session checkpoint" && cleanBody.some((ln) => ln.trim().startsWith("## "))) {
+    const pre: string[] = []
+    const subs: Array<{ heading: string; lines: string[] }> = []
+    for (const ln of cleanBody) {
+      if (ln.trim().startsWith("## ")) {
+        subs.push({ heading: ln.trim(), lines: [] })
+      } else if (subs.length === 0) {
+        pre.push(ln)
+      } else {
+        subs[subs.length - 1].lines.push(ln)
+      }
+    }
+    const keptPre = pre.filter((l) => l.trim().length > 0)
+    const preBytes = keptPre.reduce((a, l) => a + Buffer.byteLength(l + "\n", "utf-8"), 0)
+    let subBudget = Math.max(200, avail - preBytes)
+
+    // Prioritize §1..§4 verbatim-first, then distribute proportionally across §5..§11 keeping newest items & `- See` pointers
+    const subWeight = (h: string): { share: number; minFloor: number; keepTail: boolean } => {
+      if (/^## §1\b/.test(h)) return { share: 0.12, minFloor: 140, keepTail: false }
+      if (/^## §2\b/.test(h)) return { share: 0.12, minFloor: 140, keepTail: false }
+      if (/^## §3\b/.test(h)) return { share: 0.08, minFloor: 100, keepTail: false }
+      if (/^## §4\b/.test(h)) return { share: 0.10, minFloor: 120, keepTail: false }
+      if (/^## §5\b/.test(h)) return { share: 0.18, minFloor: 200, keepTail: true }
+      if (/^## §6\b/.test(h)) return { share: 0.07, minFloor: 100, keepTail: true }
+      if (/^## §7\b/.test(h)) return { share: 0.10, minFloor: 140, keepTail: true }
+      if (/^## §8\b/.test(h)) return { share: 0.10, minFloor: 140, keepTail: true }
+      if (/^## §9\b/.test(h)) return { share: 0.07, minFloor: 100, keepTail: false }
+      if (/^## §10\b/.test(h)) return { share: 0.10, minFloor: 140, keepTail: true }
+      return { share: 0.06, minFloor: 100, keepTail: true }
+    }
+
+    const trimSub = (sub: { heading: string; lines: string[] }, cap: number, keepTail: boolean): string => {
+      const nonEmpty = sub.lines.filter((l) => l.trim().length > 0)
+      const fullSub = nonEmpty.length > 0 ? `${sub.heading}\n${nonEmpty.join("\n")}` : sub.heading
+      if (Buffer.byteLength(fullSub, "utf-8") <= cap) return fullSub
+      const hBytes = Buffer.byteLength(sub.heading + "\n", "utf-8")
+      let left = Math.max(0, cap - hBytes)
+      if (left <= 16 || nonEmpty.length === 0) return sub.heading
+
+      // Always keep `- See <shard>.md` pointers first
+      const seeIdxs = new Set<number>()
+      for (let i = 0; i < nonEmpty.length; i++) {
+        if (/^- See \S+\.md \(\d+/.test(nonEmpty[i].trim())) seeIdxs.add(i)
+      }
+      const chosenIdxs = new Set<number>()
+      for (const idx of seeIdxs) {
+        const b = Buffer.byteLength(nonEmpty[idx] + "\n", "utf-8")
+        if (b <= left) {
+          chosenIdxs.add(idx)
+          left -= b
+        }
+      }
+      const order: number[] = []
+      if (keepTail) {
+        for (let i = nonEmpty.length - 1; i >= 0; i--) order.push(i)
+      } else {
+        for (let i = 0; i < nonEmpty.length; i++) order.push(i)
+      }
+      let pickedAnyContent = false
+      for (const idx of order) {
+        if (chosenIdxs.has(idx)) continue
+        const ln = nonEmpty[idx]
+        if (ln.trim().startsWith("### ") && !pickedAnyContent && keepTail) continue
+        const b = Buffer.byteLength(ln + "\n", "utf-8")
+        if (b <= left) {
+          chosenIdxs.add(idx)
+          left -= b
+          if (!ln.trim().startsWith("### ")) pickedAnyContent = true
+        } else if (!pickedAnyContent && left > 40 && !ln.trim().startsWith("### ")) {
+          const buf = Buffer.from(ln, "utf-8")
+          nonEmpty[idx] = buf.subarray(0, left - 4).toString("utf-8").trimEnd() + "…"
+          chosenIdxs.add(idx)
+          left = 0
+          pickedAnyContent = true
+          break
+        }
+      }
+      const outLines = nonEmpty.filter((_, idx) => chosenIdxs.has(idx))
+      return outLines.length > 0 ? `${sub.heading}\n${outLines.join("\n")}` : sub.heading
+    }
+
+    // Water-filling allocation: compact subsections keep exact naturalBytes; all remaining
+    // budget flows proportionally by weight to needy subsections (using 100% of subBudget).
+    const renderedSubs: string[] = new Array(subs.length).fill("")
+    const weights = subs.map((s) => subWeight(s.heading))
+    const naturalBytes = subs.map((s) => {
+      const ne = s.lines.filter((l) => l.trim().length > 0)
+      return Buffer.byteLength((ne.length ? `${s.heading}\n${ne.join("\n")}` : s.heading) + "\n", "utf-8")
+    })
+    const caps = new Array<number>(subs.length).fill(0)
+    const active = new Set<number>(subs.map((_, i) => i))
+    let pool = subBudget
+    while (active.size > 0 && pool > 0) {
+      const wSum = [...active].reduce((a, i) => a + weights[i].share, 0) || active.size
+      let settledAny = false
+      for (const i of [...active]) {
+        const shareCap = Math.max(weights[i].minFloor, Math.floor((pool * weights[i].share) / wSum))
+        if (naturalBytes[i] <= shareCap) {
+          caps[i] = naturalBytes[i]
+          pool -= naturalBytes[i]
+          active.delete(i)
+          settledAny = true
+        }
+      }
+      if (!settledAny) {
+        const remSum = [...active].reduce((a, i) => a + weights[i].share, 0) || active.size
+        for (const i of active) {
+          caps[i] = Math.max(weights[i].minFloor, Math.floor((pool * weights[i].share) / remSum))
+        }
+        break
+      }
+    }
+    const sumCaps = caps.reduce((a, b) => a + b, 0)
+    const scale = sumCaps > subBudget ? subBudget / sumCaps : 1
+    for (let i = 0; i < subs.length; i++) {
+      renderedSubs[i] = trimSub(subs[i], Math.max(48, Math.floor(caps[i] * scale)), weights[i].keepTail)
+    }
+    const assembled = [...keptPre, ...renderedSubs].join("\n").replace(/\n{3,}/g, "\n\n").trim()
+    return assembled ? `${header}\n${assembled}` : ""
+  }
+
+  // Structural head-first preservation: keep Topic:, ## headings, - See pointers, and newest bullet
+  // (plus File: when budget permits, without letting a long File: path evict real durable bullets!)
+  const mustKeep = new Set<number>()
+  let lastBulletIdx = -1
+  let fileLineIdx = -1
+  for (let i = 0; i < cleanBody.length; i++) {
+    const t = cleanBody[i].trim()
+    if (t.startsWith("File:")) {
+      fileLineIdx = i
+    } else if (t.startsWith("Topic:") || t.startsWith("## ") || /^- See \S+\.md \(\d+/.test(t)) {
+      mustKeep.add(i)
+    } else if (t.startsWith("- ") && !/^- See \S+\.md/.test(t)) {
+      lastBulletIdx = i
+    }
+  }
+  if (lastBulletIdx >= 0) mustKeep.add(lastBulletIdx)
+  if (fileLineIdx >= 0) {
+    const coreBytes = cleanBody
+      .filter((_, i) => mustKeep.has(i))
+      .reduce((acc, l) => acc + Buffer.byteLength(l + "\n", "utf-8"), 0)
+    const fileBytes = Buffer.byteLength(cleanBody[fileLineIdx] + "\n", "utf-8")
+    if (coreBytes + fileBytes <= avail) {
+      mustKeep.add(fileLineIdx)
+    }
+  }
+
+  const mandatoryBytes = cleanBody
+    .filter((_, i) => mustKeep.has(i))
+    .reduce((acc, l) => acc + Buffer.byteLength(l + "\n", "utf-8"), 0)
+
+  const chosen: string[] = []
+  let used = 0
+  if (mandatoryBytes >= avail) {
+    for (let i = 0; i < cleanBody.length; i++) {
+      if (!mustKeep.has(i)) continue
+      const b = Buffer.byteLength(cleanBody[i] + "\n", "utf-8")
+      if (used + b > avail) {
+        if (i === lastBulletIdx && avail - used > 36) {
+          const buf = Buffer.from(cleanBody[i], "utf-8")
+          chosen.push(buf.subarray(0, avail - used - 2).toString("utf-8").trimEnd() + "…")
+          used = avail
+        }
+        continue
+      }
+      chosen.push(cleanBody[i])
+      used += b
+    }
+  } else {
+    let spare = avail - mandatoryBytes
+    for (let i = 0; i < cleanBody.length; i++) {
+      const ln = cleanBody[i]
+      const b = Buffer.byteLength(ln + "\n", "utf-8")
+      if (mustKeep.has(i)) {
+        chosen.push(ln)
+        used += b
+      } else if (b <= spare) {
+        chosen.push(ln)
+        used += b
+        spare -= b
+      }
+    }
+  }
+  const rendered = chosen.join("\n").replace(/\n{3,}/g, "\n\n").trim()
+  if (!rendered) return ""
+  return `${header}\n${rendered}`
+}
+
 function trimUtf8PreservingStructure(text: string, maxBytes: number, spilledPath: string): string {
   if (Buffer.byteLength(text, "utf-8") <= maxBytes) return text
 
@@ -235,283 +485,285 @@ function trimUtf8PreservingStructure(text: string, maxBytes: number, spilledPath
   const footerBytes = Buffer.byteLength(footer, "utf-8")
   const budgetBytes = Math.max(256, maxBytes - footerBytes)
 
-  // Drop italic template instruction lines (`_Generated by ..._`) when trimming so actual §1..§11 content survives!
-  const lines = text
-    .split("\n")
-    .filter((ln) => {
-      const t = ln.trim()
-      if (t.startsWith("_") && t.endsWith("_") && t.length > 16) return false
-      return true
-    })
-  const mustKeep = new Set<number>()
-  for (let i = 0; i < lines.length; i++) {
-    const t = lines[i].trim()
-    if (t.startsWith("# ") || t.startsWith("## ") || /^- See \S+\.md \(\d+/.test(t)) {
-      mustKeep.add(i)
-    }
+  // Separate trailing seam framing / reminder so it never gets glued into `# Memory keys index`
+  let mainText = text
+  let seamTail = ""
+  const seamIdx = text.lastIndexOf("\nThis session is continued from a checkpoint.")
+  if (seamIdx > 0) {
+    mainText = text.slice(0, seamIdx)
+    seamTail = text.slice(seamIdx).trim()
   }
 
-  // First try keeping all lines up to budget on clean line boundaries, then include remaining H2 + See pointers
-  const chosen: string[] = []
-  let usedBytes = 0
+  // Strip verbose italic template helper lines first
+  const rawLines = mainText.split("\n").filter((ln) => {
+    const t = ln.trim()
+    return !(t.startsWith("_") && t.endsWith("_") && t.length > 16)
+  })
 
-  // Reserve bytes for mandatory structural lines (H2 headers + See pointers)
-  const mandatoryLines = lines.filter((_, i) => mustKeep.has(i))
-  const mandatoryBytes = Buffer.byteLength(mandatoryLines.join("\n"), "utf-8")
-
-  if (mandatoryBytes >= budgetBytes) {
-    // Skeleton-only mode: include as many complete H2/See lines as fit without clipping any header mid-line
-    for (const ml of mandatoryLines) {
-      const b = Buffer.byteLength(ml + "\n", "utf-8")
-      if (usedBytes + b > budgetBytes) break
-      chosen.push(ml)
-      usedBytes += b
-    }
-    return chosen.join("\n").trimEnd() + footer
-  }
-
-  let spareBytes = budgetBytes - mandatoryBytes
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]
-    const b = Buffer.byteLength(line + "\n", "utf-8")
-    if (mustKeep.has(i)) {
-      chosen.push(line)
-      usedBytes += b
-    } else if (b <= spareBytes) {
-      chosen.push(line)
-      usedBytes += b
-      spareBytes -= b
-    }
-  }
-  return chosen.join("\n").trimEnd() + footer
-}
-
-interface SemanticaBrain4Anchor {
-  ok: boolean
-  available: boolean
-  project?: string
-  counts?: { SEALED: number; PROVISIONAL: number; OVERRIDDEN: number }
-  topW5?: string[]
-  openProvisionals?: string[]
-  error?: string
-  path?: string
-  readMs?: number
-}
-
-function resolveContextGraphsRoot(): string {
-  const envRoot = (process.env.AGY_CONTEXT_GRAPHS_ROOT || "").trim()
-  if (envRoot) return envRoot
-  return path.join(os.homedir(), ".antigravity-agi", "data", "context-graphs")
-}
-
-function readSemanticaBrain4Anchor(projectId: string, convId = ""): SemanticaBrain4Anchor {
-  const t0 = performance.now()
-  const root = resolveContextGraphsRoot()
-  const normProj = (projectId || "").trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-|-$/g, "")
-  if (!normProj || normProj === "default" || normProj === "workspace") {
-    return { ok: true, available: false, readMs: Number((performance.now() - t0).toFixed(2)) }
-  }
-
-  let matchedProj = ""
-  const regPath = path.join(root, "_registry.json")
-  if (fs.existsSync(regPath)) {
-    try {
-      const reg = JSON.parse(fs.readFileSync(regPath, "utf-8"))
-      const projects = reg && typeof reg.projects === "object" && reg.projects ? Object.keys(reg.projects) : []
-      if (projects.includes(normProj)) {
-        matchedProj = normProj
-      } else {
-        const nonFail = projects.filter((p) => !p.endsWith("-failures"))
-        matchedProj = nonFail.find((p) => normProj.includes(p) || p.includes(normProj)) || ""
-      }
-    } catch {
-      return {
-        ok: false,
-        available: false,
-        error: "ES_SEMANTICA_REGISTRY_CORRUPT",
-        path: regPath,
-        readMs: Number((performance.now() - t0).toFixed(2)),
-      }
-    }
-  }
-  if (!matchedProj) {
-    const directLc = path.join(root, normProj, "lifecycle_state.json")
-    const directIdx = path.join(root, normProj, "_invariants_index.json")
-    if (fs.existsSync(directLc) || fs.existsSync(directIdx)) {
-      matchedProj = normProj
+  // Partition into preamble + top-level `# <Section>` blocks
+  const preambleLines: string[] = []
+  const sections: Array<{ header: string; lines: string[] }> = []
+  for (const ln of rawLines) {
+    if (ln.startsWith("# ")) {
+      sections.push({ header: ln.trim(), lines: [] })
+    } else if (sections.length === 0) {
+      preambleLines.push(ln)
     } else {
-      return { ok: true, available: false, readMs: Number((performance.now() - t0).toFixed(2)) }
+      sections[sections.length - 1].lines.push(ln)
     }
   }
 
-  const pDir = path.join(root, matchedProj)
-  const idxPath = path.join(pDir, "_invariants_index.json")
-  const lcPath = path.join(pDir, "lifecycle_state.json")
-  const lcExists = fs.existsSync(lcPath)
-  const lcMtimeMs = lcExists ? Math.floor(fs.statSync(lcPath).mtimeMs) : 0
+  const preamble = preambleLines.join("\n").replace(/\n{3,}/g, "\n\n").trim()
+  const includePreamble = preamble && budgetBytes >= 1800
+  const preambleBytes = includePreamble ? Buffer.byteLength(preamble + "\n\n", "utf-8") : 0
+  const remainingBudget = Math.max(200, budgetBytes - preambleBytes)
 
-  let idxObj: any = null
-  let idxCorrupt = false
-  if (fs.existsSync(idxPath)) {
-    try {
-      const parsedIdx = JSON.parse(fs.readFileSync(idxPath, "utf-8"))
-      if (parsedIdx && typeof parsedIdx === "object" && !Array.isArray(parsedIdx)) {
-        idxObj = parsedIdx
-      } else {
-        idxCorrupt = true
-      }
-    } catch {
-      idxCorrupt = true
+  // Proportional guaranteed allocations so `# Session checkpoint` never starves
+  // `# Recent user input (verbatim)`, `# Project durable knowledge`, or `# Session notes`.
+  const weightFor = (hdr: string): { share: number; minFloor: number; preferTail: boolean } => {
+    if (hdr === "# Recent user input (verbatim)") return { share: 0.22, minFloor: 240, preferTail: true }
+    if (hdr === "# Project durable knowledge") return { share: 0.28, minFloor: 360, preferTail: false }
+    if (hdr === "# Tasks ledger") return { share: 0.06, minFloor: 64, preferTail: false }
+    if (hdr === "# Session notes") return { share: 0.08, minFloor: 140, preferTail: true }
+    if (hdr === "# Active actors" || hdr === "# Recent activity" || hdr === "# Memory keys index") {
+      return { share: 0.07, minFloor: 100, preferTail: true }
+    }
+    if (hdr === "# Session checkpoint") return { share: 0.45, minFloor: 360, preferTail: false }
+    return { share: 0.08, minFloor: 100, preferTail: false }
+  }
+
+  // First pass: measure actual bytes for every non-checkpoint section so unused guaranteed
+  // budget flows directly back to `# Session checkpoint`!
+  const nonCkptBlocks = new Map<number, string>()
+  let nonCkptUsed = 0
+  let ckptIdx = -1
+  for (let i = 0; i < sections.length; i++) {
+    const sec = sections[i]
+    if (sec.header === "# Session checkpoint") {
+      ckptIdx = i
+      continue
+    }
+    const { share, minFloor, preferTail } = weightFor(sec.header)
+    const cap = Math.min(Math.floor(remainingBudget * 0.45), Math.max(minFloor, Math.floor(remainingBudget * share)))
+    const trimmed = trimSectionLinesToBudget(sec.header, sec.lines, cap, preferTail)
+    if (trimmed) {
+      nonCkptBlocks.set(i, trimmed)
+      nonCkptUsed += Buffer.byteLength(trimmed + "\n\n", "utf-8")
     }
   }
 
-  const idxFresh =
-    idxObj &&
-    typeof idxObj === "object" &&
-    (!lcExists || Number(idxObj.lifecycle_mtime_ms || 0) >= lcMtimeMs - 5)
-
-  if (idxFresh && Number(idxObj.provisional_total || 0) === 0) {
-    const invs = Array.isArray(idxObj.mechanical_invariants) ? idxObj.mechanical_invariants : []
-    const topW5 = invs
-      .filter((x: any) => String(x?.weight_tier || "").toUpperCase() === "W5")
-      .slice(0, 5)
-      .map((x: any) => String(x.canonical_key || x.decision_id || "").slice(0, 48))
-      .filter(Boolean)
-    return {
-      ok: true,
-      available: true,
-      project: matchedProj,
-      counts: {
-        SEALED: Number(idxObj.sealed_total || 0),
-        PROVISIONAL: Number(idxObj.provisional_total || 0),
-        OVERRIDDEN: Number(idxObj.overridden_total || 0),
-      },
-      topW5,
-      openProvisionals: [],
-      readMs: Number((performance.now() - t0).toFixed(2)),
+  // Second pass: give `# Session checkpoint` all leftover budget
+  const renderedSections: string[] = []
+  if (includePreamble) renderedSections.push(preamble)
+  for (let i = 0; i < sections.length; i++) {
+    if (i === ckptIdx) {
+      const ckptBudget = Math.max(240, remainingBudget - nonCkptUsed)
+      const trimmedCkpt = trimSectionLinesToBudget(sections[i].header, sections[i].lines, ckptBudget, false)
+      if (trimmedCkpt) renderedSections.push(trimmedCkpt)
+    } else {
+      const blk = nonCkptBlocks.get(i)
+      if (blk) renderedSections.push(blk)
     }
   }
 
-  if (!lcExists) {
-    if (idxCorrupt) {
-      return {
-        ok: false,
-        available: false,
-        project: matchedProj,
-        error: "ES_SEMANTICA_STORE_CORRUPT",
-        path: idxPath,
-        readMs: Number((performance.now() - t0).toFixed(2)),
-      }
+  if (seamTail) {
+    const curBytes = Buffer.byteLength(renderedSections.join("\n\n"), "utf-8")
+    if (curBytes + Buffer.byteLength("\n\n" + seamTail, "utf-8") <= budgetBytes) {
+      renderedSections.push(seamTail)
     }
-    return { ok: true, available: false, readMs: Number((performance.now() - t0).toFixed(2)) }
   }
 
-  try {
-    const lcObj = JSON.parse(fs.readFileSync(lcPath, "utf-8"))
-    if (!lcObj || typeof lcObj.decisions !== "object" || Array.isArray(lcObj.decisions) || !lcObj.decisions) {
-      return {
-        ok: false,
-        available: false,
-        project: matchedProj,
-        error: "ES_SEMANTICA_STORE_CORRUPT",
-        path: lcPath,
-        readMs: Number((performance.now() - t0).toFixed(2)),
-      }
-    }
-    let sealed = 0
-    let prov = 0
-    let over = 0
-    const topW5: string[] = []
-    const openProvisionals: string[] = []
-    for (const [did, rawRec] of Object.entries<any>(lcObj.decisions)) {
-      if (!rawRec || typeof rawRec !== "object") continue
-      const lc = String(rawRec.lifecycle || "SEALED").toUpperCase()
-      if (lc === "SEALED") {
-        sealed += 1
-        if (String(rawRec.weight_tier || "").toUpperCase() === "W5" && topW5.length < 5) {
-          topW5.push(String(rawRec.canonical_key || did).slice(0, 48))
-        }
-      } else if (lc === "PROVISIONAL") {
-        prov += 1
-        if (!convId || String(rawRec.creator_session || "") === convId) {
-          openProvisionals.push(String(rawRec.decision_id || did))
-        }
-      } else if (lc === "OVERRIDDEN") {
-        over += 1
-      }
-    }
-    return {
-      ok: true,
-      available: true,
-      project: matchedProj,
-      counts: { SEALED: sealed, PROVISIONAL: prov, OVERRIDDEN: over },
-      topW5,
-      openProvisionals,
-      readMs: Number((performance.now() - t0).toFixed(2)),
-    }
-  } catch {
-    return {
-      ok: false,
-      available: false,
-      project: matchedProj,
-      error: "ES_SEMANTICA_STORE_CORRUPT",
-      path: lcPath,
-      readMs: Number((performance.now() - t0).toFixed(2)),
-    }
+  let body = renderedSections.join("\n\n").replace(/\n{3,}/g, "\n\n").trimEnd()
+  while (Buffer.byteLength(body, "utf-8") > budgetBytes && body.length > 64) {
+    const cutLine = body.lastIndexOf("\n")
+    if (cutLine <= 0) break
+    body = body.slice(0, cutLine).trimEnd()
   }
+  return body + footer
 }
 
-function countPendingSemanticaQueue(projectDir: string): number {
-  const qPath = path.join(projectDir, "semantica_promotion_queue.jsonl")
-  if (!fs.existsSync(qPath)) return 0
-  let pending = 0
-  for (const ln of fs.readFileSync(qPath, "utf-8").split("\n")) {
-    const s = ln.trim()
-    if (!s) continue
-    try {
-      const row = JSON.parse(s)
-      if (String(row?.status || "PENDING").toUpperCase() === "PENDING") pending += 1
-    } catch {
-      // ignore malformed count; promote reports loud SEMANTICA_QUEUE_CORRUPT
-    }
-  }
-  return pending
+function loadVerbatimAgentPrompt(relPromptPath: "agent/prompt/dream.txt" | "agent/prompt/distill.txt" | "agent/prompt/checkpoint-writer.txt"): string {
+  if (relPromptPath === "agent/prompt/dream.txt") return String(PROMPT_DREAM_VERBATIM).trim()
+  if (relPromptPath === "agent/prompt/distill.txt") return String(PROMPT_DISTILL_VERBATIM).trim()
+  return String(PROMPT_CHECKPOINT_WRITER_VERBATIM).trim()
 }
 
-function renderSemanticaAnchorMarkdown(anchor: SemanticaBrain4Anchor): string {
-  if (!anchor.ok) {
-    return `## Brain-4 Semantica Anchor\n- [${anchor.error || "ES_SEMANTICA_STORE_CORRUPT"}: ${anchor.path || "unknown"}]`
+function extractCandidateSkillsFromProject(projectDir: string, acpTextOutput: string): Array<{
+  name: string
+  summary: string
+  body: string
+}> {
+  const byName = new Map<string, { name: string; summary: string; body: string }>()
+  const addSkill = (rawName: string, summary: string, body: string) => {
+    const slug = rawName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48)
+    if (!slug || slug.length < 3 || byName.has(slug)) return
+    byName.set(slug, { name: slug, summary: summary.trim().slice(0, 220), body: body.trim() })
   }
-  if (!anchor.available || !anchor.project) return ""
-  const c = anchor.counts || { SEALED: 0, PROVISIONAL: 0, OVERRIDDEN: 0 }
-  const lines = [
-    "## Brain-4 Semantica Anchor",
-    `- graph: semantica://${anchor.project} | SEALED=${c.SEALED} PROV=${c.PROVISIONAL} OVERRIDDEN=${c.OVERRIDDEN}`,
-  ]
-  if (anchor.topW5 && anchor.topW5.length > 0) {
-    lines.push(`- w5_keys: ${anchor.topW5.join(", ")}`)
+
+  // 1. Skills already authored by the ACP distill subagent inside distilled-skills/
+  const skillsDir = path.join(projectDir, "distilled-skills")
+  if (fs.existsSync(skillsDir)) {
+    for (const ent of fs.readdirSync(skillsDir, { withFileTypes: true })) {
+      if (!ent.isDirectory()) continue
+      const skFile = path.join(skillsDir, ent.name, "SKILL.md")
+      if (!fs.existsSync(skFile)) continue
+      const content = fs.readFileSync(skFile, "utf-8")
+      const descM = content.match(/^description:\s*(.+)$/m)
+      addSkill(ent.name, descM ? descM[1] : `Distilled workflow skill ${ent.name}`, content)
+    }
   }
-  if (anchor.openProvisionals && anchor.openProvisionals.length > 0) {
-    lines.push(`- open_provisional: ${anchor.openProvisionals.join(", ")}`)
+
+  // 2. Explicit structured skill candidate blocks from ACP distill output ONLY
+  //    (NEVER scrape ordinary MEMORY.md facts or fabricate synthetic repeated-trajectory skills;
+  //     upstream `agent/prompt/distill.txt` explicitly mandates zero-packaging when nothing repeated!)
+  for (const line of acpTextOutput.split("\n")) {
+    const m = line.match(/^- \*\*([^*]{4,60})\*\*[:\s]+(.+)$/)
+    if (m) {
+      const title = m[1].trim()
+      const desc = m[2].trim()
+      const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48)
+      const md = [
+        "---",
+        `name: ${slug}`,
+        `description: ${desc.replace(/\n/g, " ").slice(0, 180)}`,
+        "---",
+        "",
+        `# ${title}`,
+        "",
+        desc,
+        "",
+      ].join("\n")
+      addSkill(title, desc, md)
+    }
   }
-  lines.push(`- query: semantica_query_decisions(project="${anchor.project}")`)
-  return lines.join("\n")
+
+  return [...byName.values()].slice(0, 8)
+}
+
+async function consumeCandidateSkills(
+  projectDir: string,
+  projectId: string,
+  convId: string,
+  candidates: Array<{ name: string; summary: string; body: string }>,
+  tdaiBaseUrl?: string,
+): Promise<{
+  distilledSkillsDir: string
+  skillsWritten: string[]
+  tdaiStatuses: Array<{ name: string; status: string; detail?: string }>
+}> {
+  const skillsDir = path.join(projectDir, "distilled-skills")
+  fs.mkdirSync(skillsDir, { recursive: true })
+  const skillsWritten: string[] = []
+  const tdaiStatuses: Array<{ name: string; status: string; detail?: string }> = []
+  const ident = loadTdaiIdentity(tdaiBaseUrl)
+
+  for (const sk of candidates) {
+    const normalizedBody = sk.body.trimStart().startsWith("---\n")
+      ? sk.body.trimEnd() + "\n"
+      : `---\nname: ${sk.name}\ndescription: ${sk.summary.replace(/\n/g, " ").slice(0, 180)}\n---\n\n${sk.body.trimEnd()}\n`
+    const outFile = path.join(skillsDir, sk.name, "SKILL.md")
+    if (!fs.existsSync(outFile)) {
+      atomicWriteFileSync(outFile, normalizedBody)
+    }
+    skillsWritten.push(outFile)
+
+    if (process.env.AGY_DISABLE_TDAI === "1" || process.env.AGY_DISABLE_TDAI_HTTP === "1") {
+      tdaiStatuses.push({ name: sk.name, status: "TDAI_SKILL_DEFERRED_LOCAL", detail: "AGY_DISABLE_TDAI=1" })
+      continue
+    }
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), 1500)
+    try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "x-tdai-service-id": ident.serviceId,
+      }
+      if (ident.authKey) {
+        headers["Authorization"] = `Bearer ${ident.authKey}`
+        headers["x-tdai-user-key"] = ident.authKey
+      }
+      const resp = await fetch(`${ident.baseUrl}/v3/skill/create`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          team_id: ident.teamId,
+          agent_id: ident.agentId,
+          user_id: ident.userId,
+          name: sk.name,
+          description: sk.summary,
+          content: normalizedBody,
+        }),
+        signal: ctrl.signal,
+      })
+      const bodyJson = (await resp.json()) as Record<string, unknown>
+      const ok = resp.ok && (bodyJson.code === 0 || bodyJson.ok === true)
+      tdaiStatuses.push({
+        name: sk.name,
+        status: ok ? "SKILL_PUBLISHED_TDAI" : "TDAI_SKILL_DEFERRED_LOCAL",
+        detail: `http=${resp.status} code=${String(bodyJson.code ?? "n/a")}`,
+      })
+    } catch (err) {
+      tdaiStatuses.push({
+        name: sk.name,
+        status: "TDAI_SKILL_DEFERRED_LOCAL",
+        detail: err instanceof Error ? err.message : String(err),
+      })
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  return { distilledSkillsDir: skillsDir, skillsWritten, tdaiStatuses }
 }
 
 export async function runEpochMemoryCli(argv: string[]): Promise<{ exitCode: number; payload: Record<string, unknown> }> {
   const { cmd, flags } = parseFlags(argv)
   const root = path.resolve(flagStr(flags, "root", defaultMemoryRoot()))
-  const memoryDbPath = path.join(root, ".db", "memory_fts.sqlite")
-  const historyDbPath = path.join(root, ".db", "history_fts.sqlite")
+  const memoryDbPath = path.join(root, ".db", "epoch_trajectory.sqlite")
   const eventJournalPath = path.join(root, ".db", "memory_events.jsonl")
 
   if (!cmd) {
-    return { exitCode: 1, payload: { ok: false, code: "MISSING_COMMAND", commands: ["status", "rebuild-bundle", "write-checkpoint", "check-subagent-progress", "guard-path", "search", "ingest-history", "history", "dream", "distill"] } }
+    return {
+      exitCode: 1,
+      payload: {
+        ok: false,
+        code: "MISSING_COMMAND",
+        commands: [
+          "status",
+          "rebuild-bundle",
+          "run-checkpoint",
+          "check-subagent-progress",
+          "register-task",
+          "check-thresholds",
+          "guard-path",
+          "search",
+          "ingest-history",
+          "history",
+          "append-note",
+          "write-progress",
+          "tool-descriptions",
+          "ensure-templates",
+          "dream",
+          "distill",
+        ],
+      },
+    }
   }
 
   const resolveEffectiveProjectId = (rawProject: string, rawDomain: string, worktree?: string): string => {
     const isGenericProj = (p: string) =>
-      !p || p === "default" || p === "workspace"
+      !p ||
+      p === "default" ||
+      p === "shared_workspace" ||
+      p === "shared-workspace" ||
+      p === "antigravity" ||
+      p === "no-workspace" ||
+      p === "jarvis-workspace" ||
+      p === "jarvis_workspace"
     const domainDerived = rawDomain ? canonicalProjectSlug(rawDomain.replace(/^agt[-_]/i, "")) : ""
     let proj = rawProject ? canonicalProjectSlug(rawProject) : ""
     if (isGenericProj(proj) && domainDerived && !isGenericProj(domainDerived)) {
@@ -526,6 +778,8 @@ export async function runEpochMemoryCli(argv: string[]): Promise<{ exitCode: num
   if (cmd === "status") {
     const convId = flagStr(flags, "conv")
     const projectId = resolveEffectiveProjectId(flagStr(flags, "project"), flagStr(flags, "domain"))
+    setMemoryRoot(root)
+    setActiveProject(projectId)
     const memDb = openMemoryDb(memoryDbPath)
     try {
       const wm = convId ? getCheckpointWatermark(memDb, convId) : null
@@ -560,29 +814,22 @@ export async function runEpochMemoryCli(argv: string[]): Promise<{ exitCode: num
         }
       }
 
-      const v7On = isSemanticaV7Enabled()
-      const payload: Record<string, unknown> = {
-        ok: true,
-        convId,
-        projectId,
-        watermarkStep: wm?.last_checkpoint_step ?? -1,
-        checkpointCount: wm?.checkpoint_count ?? 0,
-        checkpointTokens: Token.estimate(ckptText),
-        memoryTokens: Token.estimate(memText),
-        durableFactsExists,
-        durableFactsBytes,
-        openTasks,
-        shards,
-        semanticaV7Enabled: v7On,
-      }
-      if (v7On) {
-        payload.semanticaAnchor = readSemanticaBrain4Anchor(projectId, convId)
-        payload.semanticaQueuePending = countPendingSemanticaQueue(projectDir)
-      }
-
       return {
         exitCode: 0,
-        payload,
+        payload: {
+          ok: true,
+          convId,
+          projectId,
+          watermarkStep: wm?.last_checkpoint_step ?? -1,
+          checkpointCount: wm?.checkpoint_count ?? 0,
+          checkpointTokens: Token.estimate(ckptText),
+          memoryTokens: Token.estimate(memText),
+          durableFactsExists,
+          durableFactsBytes,
+          openTasks,
+          shards,
+          semanticaV7Enabled: false,
+        },
       }
     } finally {
       memDb.close()
@@ -591,360 +838,388 @@ export async function runEpochMemoryCli(argv: string[]): Promise<{ exitCode: num
 
   if (cmd === "rebuild-bundle") {
     const convId = flagStr(flags, "conv") || flagStr(flags, "session")
-    const projectId = resolveEffectiveProjectId(flagStr(flags, "project"), flagStr(flags, "domain"), flagStr(flags, "worktree"))
-    const maxBytes = flagNum(flags, "max-bytes", flagNum(flags, "budget-chars", 14_336))
+    const worktree = flagStr(flags, "worktree") || process.cwd()
+    const projectId = resolveEffectiveProjectId(flagStr(flags, "project"), flagStr(flags, "domain"), worktree)
+    const maxBytes = flagNum(flags, "max-bytes", flagNum(flags, "budget-chars", 9_500))
+
+    setMemoryRoot(root)
+    setActiveProject(projectId, worktree)
+    setActiveSession(convId || null)
     const sessionDir = convId ? path.join(root, "sessions", convId) : ""
     const projectDir = path.join(root, "projects", projectId)
-    const globalMemPath = path.join(root, "global", "MEMORY.md")
-    const projectMemPath = migrateLegacyProjectMemorySync(projectDir)
-    const ckptPath = sessionDir ? path.join(sessionDir, "checkpoint.md") : ""
-    const pinsPath = sessionDir ? path.join(sessionDir, "decisions-and-pins.md") : ""
-    const handoverPath = sessionDir ? path.join(sessionDir, "handover-inbox.md") : ""
+    if (fs.existsSync(projectDir)) migrateLegacyProjectMemorySync(projectDir)
 
-    // Proportional per-doc UTF-8 byte & token caps so SESSION_CHECKPOINT (checkpoint.md) + PROJECT_MEMORY
-    // BOTH survive inside compact Slot 2b budgets (~1520 bytes) with REAL content (zero empty-heading collapse
-    // on large checkpoints, zero mid-word cuts — D-M3, D-M16, D-M17, D-H2).
-    const trimLineAtWord = (line: string, maxB: number): string => {
-      if (Buffer.byteLength(line, "utf-8") <= maxB) return line
-      let cut = line
-      while (cut.length > 16 && Buffer.byteLength(cut + "…", "utf-8") > maxB) {
-        cut = cut.slice(0, Math.max(16, cut.length - Math.max(4, Math.floor((Buffer.byteLength(cut, "utf-8") - maxB) / 2))))
-      }
-      const sp = cut.lastIndexOf(" ")
-      if (sp > 20) cut = cut.slice(0, sp)
-      return cut.trimEnd().replace(/[,;:\-]+$/, "") + "…"
-    }
+    const sid = SessionID.make(convId || "session-default")
+    const ckptFile = convId ? checkpointPath(sid) : ""
 
-    const buildCheckpointExecutiveDigest = (fullDisk: string, filePath: string, byteCap: number): string => {
-      const seePtrs = extractSeePointers(fullDisk).slice(0, 2)
-      const footerLines = [...seePtrs, `→ Full checkpoint: read("${filePath}")`]
-      const footer = footerLines.join("\n")
-      const footerBytes = Buffer.byteLength(footer + "\n", "utf-8")
-      const usable = Math.max(160, byteCap - footerBytes - 16)
-      const out: string[] = []
-      let used = 0
-      const pushLine = (ln: string, perLineMax = 190): boolean => {
-        const clean = trimLineAtWord(ln.trim(), Math.min(perLineMax, Math.max(48, usable - used - 2)))
-        const b = Buffer.byteLength(clean + "\n", "utf-8")
-        if (!clean || used + b > usable) return false
-        out.push(clean)
-        used += b
-        return true
-      }
-      const secTargets: Array<{ num: string; heading: string; maxItems: number; lineCap: number }> = [
-        { num: "1", heading: "## §1 Active intent", maxItems: 1, lineCap: 185 },
-        { num: "2", heading: "## §2 Next concrete action", maxItems: 1, lineCap: 185 },
-        { num: "3", heading: "## §3 Directives (this session)", maxItems: 2, lineCap: 135 },
-        { num: "5", heading: "## §5 Current work", maxItems: 1, lineCap: 140 },
-        { num: "7", heading: "## §7 Discovered knowledge", maxItems: 2, lineCap: 145 },
-      ]
-      for (const st of secTargets) {
-        const re = new RegExp(`^## §${st.num} [^\\n]*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, "m")
-        const m = fullDisk.match(re)
-        if (!m) continue
-        const items = m[1]
-          .split("\n")
-          .map((l) => l.trim())
-          .filter((l) => l && !(l.startsWith("_") && l.endsWith("_") && l.length > 16))
-        if (items.length === 0) continue
-        const cleanedItems: string[] = []
-        for (const it of items) {
-          if (cleanedItems.length >= st.maxItems) break
-          const cleanedItem = it.replace(/^>\s*/, "").replace(/^[-*]\s+/, "")
-          if (!cleanedItem || cleanedItem.length < 6) continue
-          cleanedItems.push(cleanedItem)
-        }
-        if (cleanedItems.length === 0) continue
-        const hBytes = Buffer.byteLength(st.heading + "\n", "utf-8")
-        if (used + hBytes + 28 > usable) break
-        out.push(st.heading)
-        used += hBytes
-        for (const ci of cleanedItems) {
-          if (!pushLine(`- ${ci}`, st.lineCap)) break
-        }
-        if (used >= usable - 40) break
-      }
-      if (out.length === 0) {
-        for (const ln of fullDisk.split("\n").map((l) => l.trim()).filter(Boolean)) {
-          if (!pushLine(ln, 160)) break
-        }
-      }
-      out.push(footer)
-      return out.join("\n").trim()
-    }
-
-    const compactSliceLines = (raw: string, byteCap: number, preferTail = false): string => {
-      if (Buffer.byteLength(raw, "utf-8") <= byteCap) return raw.trim()
-      const lines = raw
-        .split("\n")
-        .filter((ln) => {
-          const tr = ln.trim()
-          if (tr.startsWith("_") && tr.endsWith("_") && tr.length > 16) return false
-          return true
-        })
-      if (preferTail) {
-        // Keep headings + archive - See pointer + trimmed newest bullets so fresh MEMORY.md discoveries ALWAYS fit (D-M17)
-        const headings = lines.filter((l) => l.trim().startsWith("# ") || l.trim().startsWith("## "))
-        const seeLines = lines.filter((l) => l.trim().startsWith("- See "))
-        const bullets = lines.filter(
-          (l) => !l.trim().startsWith("# ") && !l.trim().startsWith("## ") && !l.trim().startsWith("- See ") && l.trim(),
+    // Call REAL unmodified upstream `session/checkpoint.ts::renderRebuildContext` with boundary,
+    // digestUpTo, and lastMessageInfo so Sections 9 (Recent activity) and 11 (tail reminder) render!
+    let rawBundle = ""
+    try {
+      if (convId) {
+        rawBundle = await Effect.runPromise(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const svc = yield* SessionCheckpoint.Service
+              const boundary = yield* svc.lastBoundary(sid)
+              const newest = MessageV2.page({ sessionID: sid, agentID: "main", limit: 1 }).items[0]
+              const digestUpTo =
+                boundary && newest && newest.info.id > boundary ? newest.info.id : undefined
+              const lastMessageInfo = newest
+                ? newest.info.role === "user"
+                  ? ({ role: "user" as const })
+                  : ({
+                      role: "assistant" as const,
+                      finish: (newest.info as { finish?: string }).finish,
+                    })
+                : undefined
+              const rendered = yield* svc.renderRebuildContext(sid, {
+                agentID: "main",
+                boundary,
+                digestUpTo,
+                lastMessageInfo,
+              })
+              return rendered.text
+            }).pipe(Effect.provide(SessionCheckpoint.defaultLayer)),
+          ),
         )
-        const outHead: string[] = []
-        let used = 0
-        for (const h of headings.slice(0, 2)) {
-          const b = Buffer.byteLength(h + "\n", "utf-8")
-          if (used + b > Math.floor(byteCap * 0.30)) break
-          outHead.push(h)
-          used += b
-        }
-        const reservedSee = seeLines.length > 0 ? trimLineAtWord(seeLines[seeLines.length - 1].trim(), 110) : ""
-        const seeCost = reservedSee ? Buffer.byteLength(reservedSee + "\n", "utf-8") : 0
-        const bulletBudget = Math.max(80, byteCap - used - seeCost)
-        let bulletUsed = 0
-        const pickedTail: string[] = []
-        const perBulletCap = Math.min(165, Math.max(95, Math.floor(bulletBudget / 2)))
-        for (let i = bullets.length - 1; i >= 0; i--) {
-          const trimmed = trimLineAtWord(bullets[i].trim(), perBulletCap)
-          const b = Buffer.byteLength(trimmed + "\n", "utf-8")
-          if (bulletUsed + b > bulletBudget) break
-          pickedTail.unshift(trimmed)
-          bulletUsed += b
-          if (pickedTail.length >= 4) break
-        }
-        const combined = [...outHead, ...pickedTail, ...(reservedSee ? [reservedSee] : [])]
-        if (combined.length > outHead.length) return combined.join("\n").trim()
       }
-      const out: string[] = []
-      let used = 0
-      for (const ln of lines) {
-        const b = Buffer.byteLength(ln + "\n", "utf-8")
-        if (used + b > byteCap) {
-          if (out.length === 0) {
-            out.push(trimLineAtWord(ln, Math.max(40, byteCap - 8)))
-          }
-          break
-        }
-        out.push(ln)
-        used += b
-      }
-      return out.join("\n").trim()
+    } finally {
+      setActiveSession(null)
     }
 
-    const budgetTokens = Math.max(200, Math.floor(maxBytes / 4))
-    const parts: string[] = []
-    const fullRawParts: string[] = []
-    const sectionsIncluded: string[] = []
-    const sourcesLoaded: string[] = []
-
-    const loadDoc = async (label: string, filePath: string, tokBudget: number, byteCap?: number, preferTail = false) => {
-      if (!filePath || !fs.existsSync(filePath)) return
-      const fullDisk = fs.readFileSync(filePath, "utf-8").trim()
-      if (!fullDisk) return
-      fullRawParts.push(`<!-- ${label}: ${filePath} -->\n${fullDisk}`)
-      let cleaned = ""
-      if (label === "SESSION_CHECKPOINT" && byteCap && byteCap > 0 && Buffer.byteLength(fullDisk, "utf-8") > byteCap) {
-        cleaned = buildCheckpointExecutiveDigest(fullDisk, filePath, byteCap)
-      } else {
-        const readRes = await readBudgetedSectionAware(filePath, Math.max(80, tokBudget))
-        cleaned = (readRes?.text || fullDisk).replace(/\n*⚠️ Truncated at ~[\s\S]*$/m, "").trim()
-        if (label === "SESSION_CHECKPOINT" && /Only structure shown\./i.test(cleaned)) {
-          cleaned = buildCheckpointExecutiveDigest(fullDisk, filePath, byteCap || Math.max(900, tokBudget * 4))
-        } else if (byteCap && byteCap > 0) {
-          cleaned = compactSliceLines(preferTail ? fullDisk : cleaned, byteCap, preferTail)
-        }
-      }
-      if (!cleaned) return
-      sourcesLoaded.push(filePath)
-      parts.push(`<!-- ${label}: ${filePath} -->\n${cleaned}`)
-      sectionsIncluded.push(...extractH2Headers(cleaned))
-    }
-
-    // SESSION_CHECKPOINT FIRST (50%) + PROJECT_MEMORY (34%, newest tail) + HANDOVER/PINS/GLOBAL (16%)
-    const ckptCap = maxBytes <= 4096 ? Math.floor(maxBytes * 0.50) : undefined
-    const memCap = maxBytes <= 4096 ? Math.floor(maxBytes * 0.34) : undefined
-    const auxCap = maxBytes <= 4096 ? Math.floor(maxBytes * 0.12) : undefined
-    await loadDoc("SESSION_CHECKPOINT", ckptPath, Math.floor(budgetTokens * 0.50), ckptCap, false)
-    await loadDoc("PROJECT_MEMORY", projectMemPath, Math.floor(budgetTokens * 0.34), memCap, true)
-    await loadDoc("HANDOVER_INBOX", handoverPath, Math.floor(budgetTokens * 0.06), auxCap, false)
-    await loadDoc("DECISIONS_AND_PINS", pinsPath, Math.floor(budgetTokens * 0.05), auxCap, false)
-    await loadDoc("GLOBAL_MEMORY", globalMemPath, Math.floor(budgetTokens * 0.05), auxCap, false)
-
-    // EpochSeal v7.0 T7: Hydrate RO Brain-4 Semantica anchor ONLY when V7 opt-in is enabled (benched OFF in Pure V6)
-    const v7On = isSemanticaV7Enabled()
-    let semanticaAnchor: SemanticaBrain4Anchor | undefined
-    if (v7On) {
-      semanticaAnchor = readSemanticaBrain4Anchor(projectId, convId)
-      const semMd = renderSemanticaAnchorMarkdown(semanticaAnchor)
-      if (semMd) {
-        const semBlock = `<!-- BRAIN4_SEMANTICA_ANCHOR: semantica://${semanticaAnchor.project || projectId} -->\n${semMd}`
-        parts.push(semBlock)
-        fullRawParts.push(semBlock)
-        sectionsIncluded.push("## Brain-4 Semantica Anchor")
-        if (semanticaAnchor.project) {
-          sourcesLoaded.push(`semantica://${semanticaAnchor.project}`)
-        }
-      }
-    }
-
-    const fullBundle = parts.join("\n\n").trim()
-    const rawUnclipped = fullRawParts.join("\n\n").trim()
-    const fullBytes = Buffer.byteLength(rawUnclipped || fullBundle, "utf-8")
-    let bundleText = fullBundle
+    const fullBytes = Buffer.byteLength(rawBundle, "utf-8")
+    let bundleText = rawBundle
     let spilledPath: string | null = null
 
     if (fullBytes > maxBytes) {
       if (sessionDir) {
         spilledPath = path.join(sessionDir, "last-wakeup-full.md")
-        atomicWriteFileSync(spilledPath, (rawUnclipped || fullBundle) + "\n")
+        atomicWriteFileSync(spilledPath, rawBundle + "\n")
       }
-      if (Buffer.byteLength(fullBundle, "utf-8") > maxBytes) {
-        bundleText = trimUtf8PreservingStructure(fullBundle, maxBytes, spilledPath ?? ckptPath)
-      }
+      bundleText = trimUtf8PreservingStructure(rawBundle, maxBytes, spilledPath ?? ckptFile)
     }
 
     let realWatermark = 0
     if (convId) {
+      const wmDb = openMemoryDb(memoryDbPath)
       try {
-        const wmDb = openMemoryDb(memoryDbPath)
-        try {
-          realWatermark = getCheckpointWatermark(wmDb, convId)?.last_checkpoint_step ?? 0
-        } finally {
-          wmDb.close()
-        }
-      } catch {
-        realWatermark = 0
+        realWatermark = getCheckpointWatermark(wmDb, convId)?.last_checkpoint_step ?? 0
+      } finally {
+        wmDb.close()
       }
     }
 
-    const eventBus = new EpochMemoryEventBus({ journalPath: eventJournalPath })
-    await eventBus.emit(
+    const eventBus = createProductionEventBus({
+      memoryRoot: root,
+      projectId,
+      journalPath: eventJournalPath,
+      tdaiBaseUrl: flagStr(flags, "tdai-url") || undefined,
+    })
+    const busOut = await eventBus.emit(
       buildMemoryEventEnvelope({
         kind: "rebuild.triggered",
-        convId,
-        artifactPath: spilledPath ?? ckptPath,
+        convId: convId || "session-default",
+        domainSlug: projectId,
+        agentId: `main:${(convId || "session").slice(0, 8)}`,
+        artifactPath: spilledPath ?? ckptFile,
         watermarkStep: realWatermark,
         contentForHash: bundleText,
         metadata: { maxBytes, fullBytes, returnedBytes: Buffer.byteLength(bundleText, "utf-8") },
       }),
     )
 
-    const outPayload: Record<string, unknown> = {
-      ok: true,
-      convId,
-      projectId,
-      bundleText,
-      spilledPath,
-      fullBytes,
-      returnedBytes: Buffer.byteLength(bundleText, "utf-8"),
-      tokens: Token.estimate(bundleText),
-      sectionsIncluded: [...new Set(sectionsIncluded)],
-      seePointersPreserved: extractSeePointers(bundleText),
-      sourcesLoaded,
-    }
-    if (v7On && semanticaAnchor) {
-      outPayload.semanticaAnchor = semanticaAnchor
-    }
-
     return {
       exitCode: 0,
-      payload: outPayload,
+      payload: {
+        ok: true,
+        convId,
+        projectId,
+        bundleText,
+        spilledPath,
+        fullBytes,
+        returnedBytes: Buffer.byteLength(bundleText, "utf-8"),
+        tokens: Token.estimate(bundleText),
+        sectionsIncluded: [...new Set(extractH2Headers(bundleText))],
+        seePointersPreserved: extractSeePointers(bundleText),
+        busSubscribersFired: busOut.results.length,
+      },
     }
   }
 
-  if (cmd === "write-checkpoint") {
-    const convId = flagStr(flags, "conv")
-    const domainSlug = flagStr(flags, "domain") || undefined
-    const projectId = resolveEffectiveProjectId(flagStr(flags, "project"), domainSlug || "")
-    const transcriptPath = flagStr(flags, "transcript") || undefined
-    const curatedJsonPath = flagStr(flags, "curated-json") || ""
+  if (cmd === "run-checkpoint") {
+    const _ckptPromptBytes = Buffer.byteLength(loadVerbatimAgentPrompt("agent/prompt/checkpoint-writer.txt"), "utf-8")
+    const convId = flagStr(flags, "conv") || flagStr(flags, "session")
+    const domainSlug = flagStr(flags, "domain") || ""
+    const worktree = flagStr(flags, "worktree") || process.cwd()
+    const projectId = resolveEffectiveProjectId(flagStr(flags, "project"), domainSlug, worktree)
+    const transcriptPath = flagStr(flags, "transcript") || ""
+    const stage1Path = flagStr(flags, "stage1-json") || flagStr(flags, "curated-json") || ""
     const threshold = flagNum(flags, "threshold", 40)
-    const mode = (flagStr(flags, "mode", "auto") as WriterMode) || "auto"
-    const worktree = flagStr(flags, "worktree") || undefined
     const simulateOverflow = flagBool(flags, "simulate-overflow", false)
-    const maxTokens = flagNum(flags, "max-tokens", 11_000)
 
     if (!convId) {
       return { exitCode: 1, payload: { ok: false, code: "MISSING_CONV_ID" } }
     }
 
-    let curatedVerdict: CurationVerdictV1 | undefined
-    if (curatedJsonPath) {
-      if (!fs.existsSync(curatedJsonPath)) {
-        return { exitCode: 2, payload: { ok: false, code: "CURATED_JSON_NOT_FOUND", path: curatedJsonPath } }
+    setMemoryRoot(root)
+    setActiveProject(projectId, worktree)
+    const sid = SessionID.make(convId)
+    const pid = ProjectID.make(projectId)
+    const ckptFile = checkpointPath(sid)
+    const notesFile = notesPath(sid)
+    const priorValidBody =
+      fs.existsSync(ckptFile) &&
+      validateSnapshot(fs.readFileSync(ckptFile, "utf-8"), "checkpoint.md").filter((v) => v.severity === "error")
+        .length === 0
+        ? fs.readFileSync(ckptFile, "utf-8")
+        : undefined
+    const notesBefore = fs.existsSync(notesFile) ? fs.readFileSync(notesFile, "utf-8").trim() : ""
+    const notesHadEntries = Boolean(notesBefore && notesBefore !== NOTES_TEMPLATE.trim())
+
+    // Ensure trajectory DB has synced transcript frames if a transcript was passed
+    let syncStep = 0
+    if (transcriptPath && fs.existsSync(transcriptPath)) {
+      const syncRes = await ingestTranscriptToHistoryDb(null, {
+        root,
+        convId,
+        projectId,
+        transcriptPath,
+        worktree,
+      })
+      const stepFromCursor = Number.isFinite(syncRes.lastStepIndex) ? syncRes.lastStepIndex : 0
+      const stepFromLines = Number.isFinite(syncRes.linesProcessed) ? syncRes.linesProcessed : 0
+      syncStep = Math.max(stepFromCursor, stepFromLines)
+    }
+
+    // Ensure at least one session & message exist for upstream tryStartCheckpointWriter when running cold
+    const existingMsgs = MessageV2.page({ sessionID: sid, agentID: "main", limit: 200 }).items
+    const trajectoryWire = serializeTrajectoryMessages(existingMsgs)
+    const thresholdsResolved = resolveThresholds(defaultThresholdsFor(512_000), 512_000)
+
+    let stage1SummaryText = ""
+    if (stage1Path) {
+      if (!fs.existsSync(stage1Path)) {
+        return { exitCode: 2, payload: { ok: false, code: "STAGE1_JSON_NOT_FOUND", path: stage1Path } }
       }
-      try {
-        const parsed = JSON.parse(fs.readFileSync(curatedJsonPath, "utf-8"))
-        if (
-          parsed &&
-          typeof parsed === "object" &&
-          parsed.schema === "CurationVerdictV1" &&
-          typeof parsed.receipt_sha16 === "string" &&
-          /^[0-9a-f]{12,64}$/i.test(parsed.receipt_sha16.trim()) &&
-          Array.isArray(parsed.kept)
-        ) {
-          curatedVerdict = parsed as CurationVerdictV1
-        } else {
-          return { exitCode: 2, payload: { ok: false, code: "CURATED_JSON_INVALID_SCHEMA", path: curatedJsonPath } }
-        }
-      } catch (err) {
-        return {
-          exitCode: 2,
-          payload: { ok: false, code: "CURATED_JSON_PARSE_ERROR", detail: err instanceof Error ? err.message : String(err) },
-        }
+      stage1SummaryText = fs.readFileSync(stage1Path, "utf-8").trim().slice(0, 12_000)
+    }
+
+    const eventBus = createProductionEventBus({
+      memoryRoot: root,
+      projectId,
+      journalPath: eventJournalPath,
+      tdaiBaseUrl: flagStr(flags, "tdai-url") || undefined,
+    })
+
+    // Explicit fault-injection overflow/timeout -> strict #2888 Grace Fallback (NEVER fake ACP success!)
+    if (simulateOverflow) {
+      const fb = await writeGraceFallback2888({
+        convId,
+        projectId,
+        memoryRoot: root,
+        reason: "SIMULATED_ACP_OVERFLOW_2888",
+        preservedPriorBody: priorValidBody,
+      })
+      return {
+        exitCode: 0,
+        payload: {
+          ...fb,
+          convId,
+          projectId,
+          trajectoryMessages: trajectoryWire.length,
+          thresholdsCount: thresholdsResolved.length,
+        },
       }
     }
 
-    const memDb = openMemoryDb(memoryDbPath)
+    // Seed a minimal synthetic session row + message if transcript was not passed (so tryStartCheckpointWriter runs cleanly)
+    const now = Date.now()
+    Database.use((db) =>
+      db
+        .insert(SessionTable)
+        .values({
+          id: sid,
+          project_id: pid,
+          parent_id: null,
+          title: `session:${convId.slice(0, 8)}`,
+          directory: worktree,
+          last_checkpoint_message_id: null,
+          time_created: now,
+          time_updated: now,
+        })
+        .onConflictDoNothing()
+        .run(),
+    )
+
+    setPendingStage1Context(stage1SummaryText)
     try {
-      const eventBus = new EpochMemoryEventBus({ journalPath: eventJournalPath })
-      const res = await writeHydrogenParagonCheckpoint({
-        convId,
-        projectId,
-        domainSlug,
-        transcriptPath,
-        memoryRoot: root,
-        memoryDb: memDb,
-        threshold,
-        mode,
-        worktree,
-        eventBus,
-        curatedVerdict,
-        simulateOverflow,
-        maxCheckpointTokens: maxTokens,
-      })
-      // Eagerly reconcile FTS5 memory_fts right after commit so memory_fts is NEVER stuck at 0!
-      let reconciled: unknown = null
-      let reconcileError: string | null = null
-      if (res.ok) {
-        try {
-          reconciled = await reconcileMemoryDb(memDb, { mimo: root })
-        } catch (err) {
-          reconcileError = err instanceof Error ? err.message : String(err)
+      const cfg = Config.loadSync()
+      const modelId = cfg.acpSubagent?.model || "gemini-4-hydrogen-high"
+
+      // Execute REAL unmodified upstream `session/checkpoint.ts::tryStartCheckpointWriter` (`fork: false`)
+      // driving real multi-turn ACP subagent + `CheckpointSplitoverPlugin` same-session Turn-2 retry!
+      const writerResult = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const svc = yield* SessionCheckpoint.Service
+            const startStatus = yield* svc.tryStartCheckpointWriter({
+              sessionID: sid,
+              model: { providerID: "antigravity", modelID: modelId },
+              promptOps: {},
+            })
+            if (startStatus === "skipped") {
+              return { startStatus, settlement: { outcome: "no-writer" as const } }
+            }
+            const settlement = yield* svc.waitForWriterSettlement(sid)
+            // BUG-1b fix: Upstream session/checkpoint.ts:1180 runs watermark commit
+            // (`SessionTable.last_checkpoint_message_id`) + `WriterCachePerf` publish +
+            // `writers.delete(sid)` in a sibling `forkIn(scope)` fiber sharing the same
+            // outcome Deferred. Wait for `isWriterRunning(sid)` to clear BEFORE closing
+            // Effect.scoped so the watcher fiber is never interrupted mid-commit!
+            for (let waitIdx = 0; waitIdx < 200; waitIdx++) {
+              const running = yield* svc.isWriterRunning(sid)
+              if (!running) break
+              yield* Effect.sleep("10 millis")
+            }
+            return { startStatus, settlement }
+          }).pipe(Effect.provide(SessionCheckpoint.defaultLayer)),
+        ),
+      )
+
+      const acpTel = getLastAcpRunTelemetry()
+      if (writerResult.startStatus === "skipped") {
+        // Nothing new since last watermark (empty delta under fork:false)
+        ensureSessionTemplatesSync(root, convId, projectId)
+        return {
+          exitCode: 0,
+          payload: {
+            ok: true,
+            convId,
+            projectId,
+            modeUsed: "skipped_empty_delta",
+            checkpointPath: ckptFile,
+            curatedCommitted: false,
+            trajectoryMessages: trajectoryWire.length,
+            thresholdsCount: thresholdsResolved.length,
+          },
         }
       }
-      // Clean up any legacy stray 0-byte root history_fts.sqlite outside .db/
-      const strayRootHist = path.join(root, "history_fts.sqlite")
+
+      if (writerResult.settlement.outcome !== "success") {
+        const failReason =
+          writerResult.settlement.outcome === "failure"
+            ? writerResult.settlement.failure?.message || acpTel?.error || "ACP_CHECKPOINT_WRITER_FAILED"
+            : "ACP_CHECKPOINT_WRITER_TIMEOUT"
+        const fb = await writeGraceFallback2888({
+          convId,
+          projectId,
+          memoryRoot: root,
+          reason: failReason,
+          preservedPriorBody: priorValidBody,
+        })
+        return {
+          exitCode: 0,
+          payload: {
+            ...fb,
+            convId,
+            projectId,
+            acpSessionId: acpTel?.acpSessionId ?? "",
+            turns: acpTel?.turns ?? 0,
+            splitoverTriggered: acpTel?.splitoverTriggered ?? false,
+            trajectoryMessages: trajectoryWire.length,
+          },
+        }
+      }
+
+      // Real ACP writer succeeded & passed upstream CheckpointSplitoverPlugin validation!
+      const finalCkptBody = fs.existsSync(ckptFile) ? fs.readFileSync(ckptFile, "utf-8") : ""
+      const notesAfter = fs.existsSync(notesFile) ? fs.readFileSync(notesFile, "utf-8").trim() : ""
+      const notesReconciled = notesHadEntries && notesAfter === NOTES_TEMPLATE.trim()
+
+      const memDb = openMemoryDb(memoryDbPath)
+      let wmStep = syncStep
       try {
-        if (fs.existsSync(strayRootHist) && fs.statSync(strayRootHist).size === 0) {
-          fs.unlinkSync(strayRootHist)
-        }
-      } catch {
-        // ignore
+        const wm = advanceCheckpointWatermark(memDb, {
+          convId,
+          projectId,
+          step: Math.max(syncStep, trajectoryWire.length),
+          threshold,
+          mode: "acp_70_30",
+          sha16: computeSha16(finalCkptBody),
+        })
+        wmStep = wm.last_checkpoint_step
+      } finally {
+        memDb.close()
       }
+
+      const ckptBusOut = await eventBus.emit(
+        buildMemoryEventEnvelope({
+          kind: "checkpoint.written",
+          convId,
+          domainSlug: projectId,
+          acpAgentName: "epochseal-checkpoint-writer",
+          artifactPath: ckptFile,
+          watermarkStep: wmStep,
+          contentForHash: finalCkptBody,
+          metadata: {
+            projectId,
+            threshold,
+            acpSessionId: acpTel?.acpSessionId ?? "",
+            turns: acpTel?.turns ?? 1,
+            splitoverTriggered: acpTel?.splitoverTriggered ?? false,
+          },
+        }),
+      )
+
+      if (notesReconciled) {
+        await eventBus.emit(
+          buildMemoryEventEnvelope({
+            kind: "notes.reconciled",
+            convId,
+            domainSlug: projectId,
+            acpAgentName: "epochseal-checkpoint-writer",
+            artifactPath: notesFile,
+            watermarkStep: wmStep,
+            contentForHash: notesAfter,
+            metadata: { projectId },
+          }),
+        )
+      }
+
       return {
-        exitCode: res.ok ? 0 : 2,
-        payload: { ...res, reconciled, reconcileError },
+        exitCode: 0,
+        payload: {
+          ok: true,
+          convId,
+          projectId,
+          modeUsed: "acp_70_30",
+          curatedCommitted: true,
+          checkpointPath: ckptFile,
+          watermarkStep: wmStep,
+          acpSessionId: acpTel?.acpSessionId ?? "",
+          turns: acpTel?.turns ?? 1,
+          cachedReadTokens: acpTel?.cachedReadTokens ?? 0,
+          toolCalls: acpTel?.toolCalls ?? [],
+          splitoverTriggered: acpTel?.splitoverTriggered ?? false,
+          notesReconciled,
+          trajectoryMessages: trajectoryWire.length,
+          thresholdsCount: thresholdsResolved.length,
+          checkpointPromptBytes: _ckptPromptBytes,
+          busResults: ckptBusOut.results,
+        },
       }
     } finally {
-      memDb.close()
+      setPendingStage1Context("")
     }
   }
 
   if (cmd === "check-subagent-progress") {
     const convId = flagStr(flags, "conv")
-    const taskId = flagStr(flags, "task")
+    const taskId = flagStr(flags, "task") || flagStr(flags, "task-id")
+    const projectId = resolveEffectiveProjectId(flagStr(flags, "project"), flagStr(flags, "domain"))
     const canWrite = flags["can-write"] === undefined ? true : flagBool(flags, "can-write", true)
-    const disableWrite = flagBool(flags, "disable-write", false)
+    const disableWrite = flagBool(flags, "disable-write", false) || !isMemoryWriteEnabled(Config.loadSync())
 
     if (!convId || !taskId) {
       return { exitCode: 1, payload: { ok: false, code: "MISSING_CONV_OR_TASK" } }
@@ -956,48 +1231,97 @@ export async function runEpochMemoryCli(argv: string[]): Promise<{ exitCode: num
       return { exitCode: 0, payload: { ok: true, skipped: true, reason: "MEMORY_WRITE_DISABLED" } }
     }
 
-    const filePath = path.join(root, "sessions", convId, "tasks", taskId, "progress.md")
-    if (!fs.existsSync(filePath)) {
+    setMemoryRoot(root)
+    setActiveProject(projectId)
+    const sid = SessionID.make(convId)
+    const filePath = progressPath(sid, taskId)
+
+    // Route DIRECTLY through REAL unmodified upstream SubagentProgressCheckerPlugin (`actor.postStop`)!
+    const hooks = await SubagentProgressCheckerPlugin({
+      project: { id: projectId },
+      client: { config: { get: async () => ({ data: { memory: { disable_write: disableWrite } } }) } },
+    })
+    const postStop = hooks["actor.postStop"]
+    const stopOut: { continue?: boolean; reason?: string } = {}
+    if (postStop) {
+      await postStop.run(
+        {
+          sessionID: convId,
+          actorID: `subagent:${taskId}`,
+          agentType: "subagent",
+          task_id: taskId,
+          canWrite,
+        },
+        stopOut,
+      )
+    }
+
+    if (stopOut.continue) {
+      const missingHeadings = (stopOut.reason || "")
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l.startsWith("- ## §"))
+        .map((l) => l.slice(2).trim())
       return {
         exitCode: 2,
         payload: {
           ok: false,
           code: "SUBAGENT_PROGRESS_INCOMPLETE",
-          reason: "missing",
+          reason: stopOut.reason || "Missing or incomplete progress.md",
           filePath,
-          missingHeadings: [...SUBAGENT_PROGRESS_REQUIRED_SECTIONS],
+          taskId,
+          missingHeadings:
+            missingHeadings.length > 0
+              ? missingHeadings
+              : [
+                  "## §1 Task identity",
+                  "## §2 Subagent intent",
+                  "## §3 Files and code sections",
+                  "## §4 Verbatim commands",
+                  "## §5 Outcome and discoveries",
+                ],
         },
       }
     }
 
-    const body = fs.readFileSync(filePath, "utf-8")
-    const missing = SUBAGENT_PROGRESS_REQUIRED_SECTIONS.filter((h) => !body.includes(h))
-    if (missing.length > 0) {
-      return {
-        exitCode: 2,
-        payload: {
-          ok: false,
-          code: "SUBAGENT_PROGRESS_INCOMPLETE",
-          reason: "incomplete",
-          filePath,
-          missingHeadings: missing,
-        },
-      }
-    }
+    const updatedBody = fs.readFileSync(filePath, "utf-8")
+    const progressWarnings = validateProgress(updatedBody, `tasks/${taskId}/progress.md`)
+    const writtenAtMatch = updatedBody.match(/^---\nwritten-at:\s*(\d+)\n---/)
+    const writtenAt = writtenAtMatch ? Number(writtenAtMatch[1]) : Date.now()
 
-    const progressWarnings = validateProgress(body, `tasks/${taskId}/progress.md`)
-    // Inject / refresh runtime-owned frontmatter atomically
-    const writtenAt = Date.now()
-    const fmBlock = `---\nwritten-at: ${writtenAt}\n---\n`
-    const existingFm = body.match(/^---\n[\s\S]*?\n---\n/)
-    const updatedBody = existingFm ? fmBlock + body.slice(existingFm[0].length) : fmBlock + body
-    atomicWriteFileSync(filePath, updatedBody)
+    const now = Date.now()
+    Database.use((db) =>
+      db
+        .insert(TaskTable)
+        .values({
+          id: taskId,
+          session_id: sid,
+          parent_task_id: null,
+          status: "done",
+          summary: `Subagent task ${taskId}`,
+          owner_actor_id: `subagent:${taskId}`,
+          time_created: now,
+          time_updated: now,
+        })
+        .onConflictDoUpdate({
+          target: TaskTable.id,
+          set: { status: "done", time_updated: now },
+        })
+        .run(),
+    )
 
-    const eventBus = new EpochMemoryEventBus({ journalPath: eventJournalPath })
-    await eventBus.emit(
+    const eventBus = createProductionEventBus({
+      memoryRoot: root,
+      projectId,
+      journalPath: eventJournalPath,
+      tdaiBaseUrl: flagStr(flags, "tdai-url") || undefined,
+    })
+    const busOut = await eventBus.emit(
       buildMemoryEventEnvelope({
         kind: "task.done",
         convId,
+        domainSlug: projectId,
+        taskId,
         artifactPath: filePath,
         watermarkStep: 0,
         contentForHash: updatedBody,
@@ -1014,6 +1338,89 @@ export async function runEpochMemoryCli(argv: string[]): Promise<{ exitCode: num
         writtenAt,
         missingHeadings: [],
         warnings: progressWarnings,
+        busResults: busOut.results,
+      },
+    }
+  }
+
+  if (cmd === "register-task") {
+    const convId = flagStr(flags, "conv") || flagStr(flags, "session")
+    const projectId = resolveEffectiveProjectId(flagStr(flags, "project"), flagStr(flags, "domain"))
+    const summary = flagStr(flags, "summary") || "Delegated subagent task"
+    const requestedTid = flagStr(flags, "task") || flagStr(flags, "task-id")
+    if (!convId) {
+      return { exitCode: 1, payload: { ok: false, code: "MISSING_CONV_ID" } }
+    }
+    setMemoryRoot(root)
+    setActiveProject(projectId)
+    const sid = SessionID.make(convId)
+
+    let taskId = requestedTid
+    if (!taskId) {
+      const existing = Database.use((db) =>
+        db.select({ id: TaskTable.id }).from(TaskTable).where(eq(TaskTable.session_id, sid)).all(),
+      )
+      let maxN = 0
+      for (const r of existing) {
+        const m = r.id.match(/^T(\d+)/)
+        if (m) maxN = Math.max(maxN, Number(m[1]))
+      }
+      taskId = `T${maxN + 1}`
+    }
+    if (!/^T\d+(\.\d+)*$/.test(taskId)) {
+      return { exitCode: 2, payload: { ok: false, code: "INVALID_TASK_ID", taskId } }
+    }
+    const now = Date.now()
+    Database.use((db) =>
+      db
+        .insert(TaskTable)
+        .values({
+          id: taskId,
+          session_id: sid,
+          parent_task_id: null,
+          status: "in_progress",
+          summary: summary.slice(0, 200),
+          owner_actor_id: `subagent:${taskId}`,
+          time_created: now,
+          time_updated: now,
+        })
+        .onConflictDoUpdate({
+          target: TaskTable.id,
+          set: { status: "in_progress", summary: summary.slice(0, 200), time_updated: now },
+        })
+        .run(),
+    )
+    const progPath = progressPath(sid, taskId)
+    const actorClause = loadSubagentActorClause()
+    return {
+      exitCode: 0,
+      payload: {
+        ok: true,
+        convId,
+        taskId,
+        progressPath: progPath,
+        actorClause,
+      },
+    }
+  }
+
+  if (cmd === "check-thresholds") {
+    const windowSize = flagNum(flags, "window-size", 512_000)
+    const currentTokens = flagNum(flags, "current-tokens", 0)
+    const rawDefaults = defaultThresholdsFor(windowSize)
+    const resolved = resolveThresholds(rawDefaults, windowSize)
+    const thresholdPcts = resolved.map((t) => Math.round((t / Math.max(1, windowSize)) * 1000) / 10)
+    const crossed = resolved.filter((t) => currentTokens >= t)
+    return {
+      exitCode: 0,
+      payload: {
+        ok: true,
+        windowSize,
+        currentTokens,
+        thresholds: resolved,
+        thresholdPcts,
+        crossed,
+        highestCrossed: crossed.length > 0 ? crossed[crossed.length - 1] : 0,
       },
     }
   }
@@ -1026,28 +1433,20 @@ export async function runEpochMemoryCli(argv: string[]): Promise<{ exitCode: num
     const projectId = flagStr(flags, "project", "project-default")
     const taskId = flagStr(flags, "task") || undefined
     const worktree = path.resolve(flagStr(flags, "worktree", process.cwd()))
-    const disableWrite = flagBool(flags, "disable-write", false)
+    const disableWrite = flagBool(flags, "disable-write", false) || !isMemoryWriteEnabled(Config.loadSync())
     const writeEnabled = isMemoryWriteEnabled({ memory: { disable_write: disableWrite } })
 
     try {
-      // Adapter-level guard (zero edits to immutable 51-file tool/memory-path-guard.ts):
-      // Resolves symlinks and protects durable-facts.md, checkpoint.md, .raw-extract-trace.jsonl,
-      // internal .db/, and foreign session directories from main-agent writes (D-H1).
       const resolvedTarget = resolveRealOrParent(targetPath)
-      const guardReason = getProtectedSessionGuardReason(resolvedTarget, root, convId, agentName)
+      const resolvedRoot = resolveRealOrParent(root)
+      const guardReason = getProtectedSessionGuardReason(resolvedTarget, resolvedRoot, convId, agentName)
       if (guardReason === "ALLOW_CHECKPOINT_WRITER") {
         if (!writeEnabled) {
           throw new Error("Memory WRITING is disabled for this session")
         }
         return {
           exitCode: 0,
-          payload: {
-            ok: true,
-            allowed: true,
-            role: agentName,
-            target: resolvedTarget,
-            writeEnabled,
-          },
+          payload: { ok: true, allowed: true, role: agentName, target: resolvedTarget, writeEnabled },
         }
       }
       if (guardReason) {
@@ -1056,13 +1455,13 @@ export async function runEpochMemoryCli(argv: string[]): Promise<{ exitCode: num
       assertAgentWriteSandbox({
         target: resolvedTarget,
         agentName,
-        memoryRoot: root,
+        memoryRoot: resolvedRoot,
         worktree,
       })
       assertMemoryWriteAllowed({
         target: resolvedTarget,
         agentName,
-        memoryRoot: root,
+        memoryRoot: resolvedRoot,
         projectID: projectId as never,
         sessionID: convId as never,
         taskId,
@@ -1070,29 +1469,14 @@ export async function runEpochMemoryCli(argv: string[]): Promise<{ exitCode: num
       })
       return {
         exitCode: 0,
-        payload: {
-          ok: true,
-          allowed: true,
-          role: agentName,
-          target: resolvedTarget,
-          writeEnabled,
-        },
+        payload: { ok: true, allowed: true, role: agentName, target: resolvedTarget, writeEnabled },
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      const code = msg.includes("Memory WRITING is disabled")
-        ? "WRITE_GATE_REFUSED"
-        : "PATH_GUARD_VIOLATION"
+      const code = msg.includes("Memory WRITING is disabled") ? "WRITE_GATE_REFUSED" : "PATH_GUARD_VIOLATION"
       return {
         exitCode: 2,
-        payload: {
-          ok: false,
-          allowed: false,
-          code,
-          role: agentName,
-          target: targetPath,
-          detail: msg,
-        },
+        payload: { ok: false, allowed: false, code, role: agentName, target: targetPath, detail: msg },
       }
     }
   }
@@ -1108,24 +1492,30 @@ export async function runEpochMemoryCli(argv: string[]): Promise<{ exitCode: num
     const type = flagStr(flags, "type") || undefined
     const limit = flagNum(flags, "limit", 10)
     const ccRoot = flagStr(flags, "cc-root") || undefined
-    const memDb = openMemoryDb(memoryDbPath)
-    try {
-      const reconciled = await reconcileMemoryDb(memDb, { mimo: root, cc: ccRoot })
-      const hits = searchMemoryDb(memDb, {
+    const reconciled = await reconcileMemoryDb(null, { mimo: root, cc: ccRoot })
+    const { hits, formattedOutput } = await searchMemoryService({
+      root,
+      query,
+      scope,
+      scope_id: scopeId,
+      project,
+      conv_id: convId,
+      type,
+      limit,
+      cc: ccRoot,
+    })
+    return {
+      exitCode: 0,
+      payload: {
+        ok: true,
         query,
-        scope,
-        scope_id: scopeId,
-        project,
-        conv_id: convId,
-        type,
-        limit,
-      })
-      return {
-        exitCode: 0,
-        payload: { ok: true, query, project: project ?? null, convId: convId ?? null, reconciled, count: hits.length, hits },
-      }
-    } finally {
-      memDb.close()
+        project: project ?? null,
+        convId: convId ?? null,
+        reconciled,
+        count: hits.length,
+        hits,
+        formattedOutput,
+      },
     }
   }
 
@@ -1133,397 +1523,661 @@ export async function runEpochMemoryCli(argv: string[]): Promise<{ exitCode: num
     const convId = flagStr(flags, "conv")
     const projectId = resolveEffectiveProjectId(flagStr(flags, "project"), flagStr(flags, "domain"), flagStr(flags, "worktree"))
     const transcriptPath = flagStr(flags, "transcript")
+    const fullReset = flagBool(flags, "full-reset", false)
     if (!convId || !transcriptPath) {
       return { exitCode: 1, payload: { ok: false, code: "MISSING_CONV_OR_TRANSCRIPT" } }
     }
-    const histDb = openHistoryDb(historyDbPath)
-    try {
-      const stats = await ingestTranscriptToHistoryDb(histDb, {
+    const stats = await ingestTranscriptToHistoryDb(null, {
+      root,
+      convId,
+      projectId,
+      transcriptPath,
+      worktree: flagStr(flags, "worktree") || undefined,
+      fullReset,
+    })
+    return {
+      exitCode: stats.ok ? 0 : 1,
+      payload: {
+        ...stats,
+        ingested: stats.messagesUpserted,
+        sessionTotalRows: stats.partsUpserted,
         convId,
         projectId,
-        transcriptPath,
-      })
-      return { exitCode: 0, payload: { ok: true, convId, projectId, ...stats } }
-    } finally {
-      histDb.close()
+      },
     }
   }
 
   if (cmd === "history") {
-    const mode = flagStr(flags, "mode", "search")
-    const histDb = openHistoryDb(historyDbPath)
+    const mode = flagStr(flags, "mode", "search") as "search" | "around" | "get"
+    const rawProj = flagStr(flags, "project")
+    const projectId = rawProj ? canonicalProjectSlug(rawProj) : undefined
+    const sessionId = flagStr(flags, "conv") || flagStr(flags, "session") || undefined
+    const res = await queryHistoryService({
+      root,
+      mode,
+      query: flagStr(flags, "query") || undefined,
+      project_id: projectId,
+      session_id: sessionId,
+      tool_name: flagStr(flags, "tool") || undefined,
+      message_id: flagStr(flags, "message-id") || undefined,
+      part_id: flagStr(flags, "part-id") || undefined,
+      attachment: flagStr(flags, "attachment") || undefined,
+      before: flagNum(flags, "before", 5),
+      after: flagNum(flags, "after", 5),
+      offset: flagNum(flags, "offset", 0),
+      length: flagNum(flags, "length", 4000),
+      limit: flagNum(flags, "limit", 10),
+    })
+    if (!res.ok) {
+      return {
+        exitCode: res.code === "HISTORY_PART_NOT_FOUND" ? 2 : 1,
+        payload: { ok: false, code: res.code, ...res.data },
+      }
+    }
+    return { exitCode: 0, payload: { ok: true, ...res.data, formattedOutput: res.formattedOutput } }
+  }
+
+  if (cmd === "append-note") {
+    const convId = flagStr(flags, "conv") || flagStr(flags, "session")
+    const projectId = resolveEffectiveProjectId(flagStr(flags, "project"), flagStr(flags, "domain"), flagStr(flags, "worktree"))
+    const noteText = flagStr(flags, "text").trim()
+    const turn = flagNum(flags, "turn", 0)
+    const disableWrite = flagBool(flags, "disable-write", false) || !isMemoryWriteEnabled(Config.loadSync())
+    if (!convId || !noteText) {
+      return { exitCode: 1, payload: { ok: false, code: "MISSING_CONV_OR_TEXT" } }
+    }
+    const notesFile = path.join(root, "sessions", convId, "notes.md")
+    const writeEnabled = isMemoryWriteEnabled({ memory: { disable_write: disableWrite } })
     try {
-      if (mode === "search") {
-        const query = flagStr(flags, "query")
-        const rawProj = flagStr(flags, "project")
-        const projectId = rawProj ? canonicalProjectSlug(rawProj) : undefined
-        const sessionId = flagStr(flags, "conv") || flagStr(flags, "session") || undefined
-        const toolName = flagStr(flags, "tool") || undefined
-        const limit = flagNum(flags, "limit", 10)
-        const hits = searchHistoryDb(histDb, {
-          query,
-          project_id: projectId,
-          session_id: sessionId,
-          tool_name: toolName,
-          limit,
-        })
-        return { exitCode: 0, payload: { ok: true, mode, query, count: hits.length, hits } }
+      assertMemoryWriteAllowed({
+        target: notesFile,
+        agentName: "main",
+        memoryRoot: root,
+        projectID: projectId as never,
+        sessionID: convId as never,
+        writeEnabled,
+      })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      const code = msg.includes("Memory WRITING is disabled") ? "WRITE_GATE_REFUSED" : "PATH_GUARD_VIOLATION"
+      return {
+        exitCode: 2,
+        payload: { ok: false, code, target: notesFile, detail: msg },
       }
-      if (mode === "around") {
-        const messageId = flagStr(flags, "message-id")
-        const before = flagNum(flags, "before", 5)
-        const after = flagNum(flags, "after", 5)
-        const res = aroundHistoryDb(histDb, { message_id: messageId, before, after })
-        return { exitCode: 0, payload: { ok: true, mode, ...res } }
-      }
-      if (mode === "get") {
-        const partId = flagStr(flags, "part-id")
-        const offset = flagNum(flags, "offset", 0)
-        const length = flagNum(flags, "length", 4000)
-        const res = getHistoryPartDb(histDb, { part_id: partId, offset, length })
-        if (!res) {
-          return { exitCode: 2, payload: { ok: false, code: "HISTORY_PART_NOT_FOUND", part_id: partId } }
-        }
-        return { exitCode: 0, payload: { ok: true, mode, ...res } }
-      }
-      return { exitCode: 1, payload: { ok: false, code: "UNKNOWN_HISTORY_MODE", mode } }
-    } finally {
-      histDb.close()
+    }
+    setMemoryRoot(root)
+    setActiveProject(projectId)
+    if (!fs.existsSync(notesFile)) {
+      atomicWriteFileSync(notesFile, NOTES_TEMPLATE)
+    }
+    const existing = fs.readFileSync(notesFile, "utf-8").trimEnd()
+    const isoNow = new Date().toISOString()
+    const entry = `\n\n## [turn ${turn} · ${isoNow}]\n- ${noteText}\n`
+    const updated = existing + entry
+    atomicWriteFileSync(notesFile, updated)
+    const eventBus = createProductionEventBus({
+      memoryRoot: root,
+      projectId,
+      journalPath: eventJournalPath,
+      tdaiBaseUrl: flagStr(flags, "tdai-url") || undefined,
+    })
+    const busOut = await eventBus.emit(
+      buildMemoryEventEnvelope({
+        kind: "notes.appended",
+        convId,
+        domainSlug: projectId,
+        agentId: `main:${convId.slice(0, 8)}`,
+        artifactPath: notesFile,
+        watermarkStep: turn,
+        contentForHash: updated,
+        metadata: { projectId, turn },
+      }),
+    )
+    return {
+      exitCode: 0,
+      payload: {
+        ok: true,
+        convId,
+        projectId,
+        notesPath: notesFile,
+        bytes: Buffer.byteLength(updated, "utf-8"),
+        busResults: busOut.results,
+      },
     }
   }
 
-  if (cmd === "dream" || cmd === "distill") {
+  if (cmd === "write-progress") {
+    const convId = flagStr(flags, "conv") || flagStr(flags, "session")
+    const taskId = flagStr(flags, "task") || flagStr(flags, "task-id")
+    const projectId = resolveEffectiveProjectId(flagStr(flags, "project"), flagStr(flags, "domain"), flagStr(flags, "worktree"))
+    const bodyText = flagStr(flags, "text").trim()
+    const summaryText = flagStr(flags, "summary") || taskId
+    if (!convId || !taskId || !bodyText) {
+      return { exitCode: 1, payload: { ok: false, code: "MISSING_CONV_TASK_OR_TEXT" } }
+    }
+    if (!/^T\d+(\.\d+)*$/.test(taskId)) {
+      return {
+        exitCode: 2,
+        payload: {
+          ok: false,
+          code: "INVALID_TASK_ID",
+          taskId,
+          detail: "task_id must match upstream MiMo-Code TASK_ID_RE (^T\\d+(\\.\\d+)*$, e.g. T1, T2.1).",
+        },
+      }
+    }
+    const disableWrite = flagBool(flags, "disable-write", false) || !isMemoryWriteEnabled(Config.loadSync())
+    const writeEnabled = isMemoryWriteEnabled({ memory: { disable_write: disableWrite } })
+    const filePath = path.join(root, "sessions", convId, "tasks", taskId, "progress.md")
+    try {
+      assertMemoryWriteAllowed({
+        target: filePath,
+        agentName: "subagent",
+        memoryRoot: root,
+        projectID: projectId as never,
+        sessionID: convId as never,
+        taskId,
+        writeEnabled,
+      })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      const code = msg.includes("Memory WRITING is disabled") ? "WRITE_GATE_REFUSED" : "PATH_GUARD_VIOLATION"
+      return {
+        exitCode: 2,
+        payload: { ok: false, code, target: filePath, detail: msg },
+      }
+    }
+    setMemoryRoot(root)
+    setActiveProject(projectId)
+    atomicWriteFileSync(filePath, bodyText + "\n")
+
+    const hooks = await SubagentProgressCheckerPlugin({
+      project: { id: projectId },
+      client: { config: { get: async () => ({ data: { memory: { disable_write: disableWrite } } }) } },
+    })
+    const postStop = hooks["actor.postStop"]
+    const stopOut: { continue?: boolean; reason?: string } = {}
+    if (postStop) {
+      await postStop.run(
+        {
+          sessionID: convId,
+          actorID: `subagent:${taskId}`,
+          agentType: "subagent",
+          task_id: taskId,
+          canWrite: true,
+        },
+        stopOut,
+      )
+    }
+    if (stopOut.continue) {
+      return {
+        exitCode: 2,
+        payload: {
+          ok: false,
+          code: "SUBAGENT_PROGRESS_INCOMPLETE",
+          filePath,
+          taskId,
+          reason: stopOut.reason || "Missing required §1..§5 sections",
+        },
+      }
+    }
+
+    const now = Date.now()
+    Database.use((db) =>
+      db
+        .insert(TaskTable)
+        .values({
+          id: taskId,
+          session_id: SessionID.make(convId),
+          parent_task_id: null,
+          status: "done",
+          summary: summaryText,
+          owner_actor_id: `subagent:${taskId}`,
+          time_created: now,
+          time_updated: now,
+        })
+        .onConflictDoUpdate({
+          target: TaskTable.id,
+          set: { status: "done", summary: summaryText, time_updated: now },
+        })
+        .run(),
+    )
+    const finalBody = fs.readFileSync(filePath, "utf-8")
+    const eventBus = createProductionEventBus({
+      memoryRoot: root,
+      projectId,
+      journalPath: eventJournalPath,
+      tdaiBaseUrl: flagStr(flags, "tdai-url") || undefined,
+    })
+    const busOut = await eventBus.emit(
+      buildMemoryEventEnvelope({
+        kind: "task.done",
+        convId,
+        domainSlug: projectId,
+        taskId,
+        artifactPath: filePath,
+        watermarkStep: 0,
+        contentForHash: finalBody,
+        metadata: { taskId, projectId },
+      }),
+    )
+    return {
+      exitCode: 0,
+      payload: {
+        ok: true,
+        convId,
+        taskId,
+        filePath,
+        hasFrontmatter: /^---\nwritten-at: \d+\n---/.test(finalBody),
+        busResults: busOut.results,
+      },
+    }
+  }
+
+  if (cmd === "tool-descriptions") {
+    const descs = await loadVerbatimToolDescriptions()
+    return { exitCode: 0, payload: { ok: true, ...descs } }
+  }
+
+  if (cmd === "ensure-templates") {
+    const convId = flagStr(flags, "conv") || flagStr(flags, "session")
+    const projectId = resolveEffectiveProjectId(flagStr(flags, "project"), flagStr(flags, "domain"), flagStr(flags, "worktree"))
+    if (!convId) return { exitCode: 1, payload: { ok: false, code: "MISSING_CONV_ID" } }
+    const paths = ensureSessionTemplatesSync(root, convId, projectId)
+    return { exitCode: 0, payload: { ok: true, convId, projectId, ...paths } }
+  }
+
+  // ── SEPARATED `/dream` (7-day auto-dream.ts + real ACP `epochseal-dream`) ──
+  if (cmd === "dream") {
     const worktree = flagStr(flags, "worktree", process.cwd())
     const projectId = resolveEffectiveProjectId(flagStr(flags, "project"), flagStr(flags, "domain"), worktree)
-    const convId = flagStr(flags, "conv")
+    const convId = flagStr(flags, "conv") || `dream-${Date.now()}`
+    const force = flagBool(flags, "force", false)
+
+    setMemoryRoot(root)
+    setActiveProject(projectId, worktree)
     const projectDir = path.join(root, "projects", projectId)
     fs.mkdirSync(projectDir, { recursive: true })
     const memPath = migrateLegacyProjectMemorySync(projectDir)
-    let body = fs.existsSync(memPath) ? fs.readFileSync(memPath, "utf-8") : ""
-
-    const normalizeMemoryDedupKey = (line: string): string =>
-      line
-        .trim()
-        .replace(/^[-*>\s]+/, "")
-        .replace(/…/g, "...")
-        .replace(/\.{3,}$/, "")
-        .replace(/\*\*/g, "")
-        .replace(/\s+/g, " ")
-        .toLowerCase()
-        .slice(0, 140)
-
-    const isTransientNoiseLine = (line: string): boolean => {
-      const tr = line.trim()
-      if (!tr) return false
-      if (/^- Step \d+:/i.test(tr)) return true
-      if (/tool call denied by pre-tool hook/i.test(tr)) return true
-      if (/\[TURN-0 SNAPCOMPACT WAKEUP/i.test(tr)) return true
-      if (/\b(?:NO_WINDOW_BOUND|APP_EXITED|SESSION_FOREIGN|BAD_ID)\b/.test(tr)) return true
-      if (/\[row=\d+\|step=\d+\|/i.test(tr)) return true
-      if (/\[CURATION FALLBACK\]|\[EXTRACT \|/i.test(tr)) return true
-      const bare = tr.replace(/^[-*>\s]+/, "")
-      if (/^learning proposal approved\b/i.test(bare)) return true
-      if (/\b(?:i honestly haven't read it|i'm just going to trust you|give me the \/goal-prompt)\b/i.test(bare)) return true
-      return false
-    }
-
-    const shardName = "MEMORY-dream-archive.md"
-    const archivePath = path.join(projectDir, shardName)
-    const archivedDedupKeys = new Set<string>()
-    if (fs.existsSync(archivePath)) {
-      for (const aLn of fs.readFileSync(archivePath, "utf-8").split("\n")) {
-        const tr = aLn.trim()
-        if (tr.startsWith("- ")) {
-          const dk = normalizeMemoryDedupKey(tr)
-          if (dk) archivedDedupKeys.add(dk)
-        }
+    const cfg = Config.loadSync()
+    const due = force ? true : await Effect.runPromise(shouldAutoDream(cfg))
+    if (!due) {
+      return {
+        exitCode: 0,
+        payload: {
+          ok: true,
+          mode: "dream",
+          title: AUTO_DREAM_TITLE,
+          intervalDays: cfg.dream?.interval_days ?? 7,
+          skipped: true,
+          reason: "AUTO_DREAM_NOT_DUE",
+          projectId,
+          memoryPath: memPath,
+        },
       }
     }
 
-    // Strip any legacy empty `(0 entries)` spillover pointers, deduplicate archive pointers (EN-19),
-    // deduplicate `...` vs `…` legacy variants (D-M4), and scrub transient §8 / raw chat noise (EN-31)
-    const cleanedExistingLines: string[] = []
-    const existingDedupKeys = new Set<string>()
-    let sawArchivePtr = false
-    let cleanedDirty = false
-    let scrubbedNoiseCount = 0
-    for (const rawLn of body.split("\n")) {
-      const tr = rawLn.trim()
-      if (/^- See MEMORY-dream-archive\.md \(0 entries\)/i.test(tr)) {
-        cleanedDirty = true
-        continue
-      }
-      if (/^- See MEMORY-dream-archive\.md \(\d+ entries\)/i.test(tr)) {
-        if (sawArchivePtr) {
-          cleanedDirty = true
-          continue
-        }
-        sawArchivePtr = true
-        cleanedExistingLines.push(rawLn)
-        continue
-      }
-      if (isTransientNoiseLine(tr)) {
-        cleanedDirty = true
-        scrubbedNoiseCount += 1
-        continue
-      }
-      if (tr.startsWith("- ")) {
-        const dk = normalizeMemoryDedupKey(tr)
-        if (dk && existingDedupKeys.has(dk)) {
-          cleanedDirty = true
-          scrubbedNoiseCount += 1
-          continue
-        }
-        if (dk) existingDedupKeys.add(dk)
-      }
-      cleanedExistingLines.push(rawLn)
-    }
-    if (cleanedDirty) {
-      body = cleanedExistingLines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n"
-      atomicWriteFileSync(memPath, body)
-    }
+    const dreamPromptBytes = Buffer.byteLength(loadVerbatimAgentPrompt("agent/prompt/dream.txt"), "utf-8")
+    const trajectoryDbPath = resolveTrajectoryDbPath()
+    const modelId = cfg.acpSubagent?.model || "gemini-4-hydrogen-high"
+    const timeoutMs = Math.max(15_000, Config.resolveAcpTimeoutSec(cfg) * 1000)
+    const dreamSessionId = SessionID.ascending()
+    const auditDir = path.join(root, "sessions", convId)
+    const actorID = recordExternalAcpActorStart({
+      agentName: "epochseal-dream",
+      sessionID: dreamSessionId,
+      parentSessionID: convId,
+      description: `Auto Dream consolidation for ${projectId}`,
+    })
 
-    // On /distill (or empty MEMORY.md), promote deduplicated durable §7 & §10 bullets ONLY (NEVER §8 transient errors!)
-    // Deduplicate against BOTH MEMORY.md AND MEMORY-dream-archive.md (preventing zombie re-promotion, D-M4),
-    // and APPEND fresh bullets chronologically at the bottom (oldest-at-top archived first; newest-at-bottom prioritized by preferTail).
-    const v7On = isSemanticaV7Enabled()
-    let promotedCount = 0
-    let semanticaCandidatesQueued = 0
-    const semanticaQueuePath = path.join(projectDir, "semantica_promotion_queue.jsonl")
-    const queuedItems: Array<{ section: string; text: string }> = []
-    if (convId) {
-      const ckptPath = path.join(root, "sessions", convId, "checkpoint.md")
-      if (fs.existsSync(ckptPath)) {
-        const ckpt = fs.readFileSync(ckptPath, "utf-8")
-        const secMatches = [...ckpt.matchAll(/^## (§(?:7|10) [^\n]+)\n([\s\S]*?)(?=^## |(?![\s\S]))/gm)]
-        const toAdd: string[] = []
-        for (const sm of secMatches) {
-          const secTitle = sm[1].trim()
-          for (const rawLn of sm[2].split("\n")) {
-            const ln = rawLn.trim()
-            if (!ln.startsWith("- ") || ln.length < 14 || ln.startsWith("- See ")) continue
-            if (/<USER_REQUEST>|<CONTEXT_SUMMARY>|<SYSTEM_MESSAGE>/i.test(ln)) continue
-            if (isTransientNoiseLine(ln)) continue
-            const dk = normalizeMemoryDedupKey(ln)
-            if (!dk) continue
-            queuedItems.push({ section: secTitle, text: ln })
-            if (!existingDedupKeys.has(dk) && !archivedDedupKeys.has(dk)) {
-              existingDedupKeys.add(dk)
-              toAdd.push(ln)
-            }
-          }
-        }
-        if (toAdd.length > 0) {
-          const freshBlock = toAdd.slice(0, 30)
-          if (!body.trim()) {
-            body = `# Project Memory — ${projectId}\n\n## Discovered durable knowledge\n`
-          }
-          // Append chronologically (oldest-at-top -> newest-at-bottom); because archivedDedupKeys
-          // blocks zombie re-promotion, newest discoveries stay safely at the bottom (D-M4).
-          const existingPtrLines: string[] = []
-          const bodyWithoutPtr = body
-            .split("\n")
-            .filter((ln) => {
-              if (/^- See MEMORY-dream-archive\.md \(\d+ entries\)/i.test(ln.trim())) {
-                existingPtrLines.push(ln.trim())
-                return false
-              }
-              return true
-            })
-            .join("\n")
-            .trimEnd()
-          body =
-            bodyWithoutPtr +
-            "\n" +
-            freshBlock.join("\n") +
-            (existingPtrLines.length ? `\n\n${existingPtrLines[0]}\n` : "\n")
-          atomicWriteFileSync(memPath, body)
-          promotedCount = freshBlock.length
-        }
-        if (v7On && queuedItems.length > 0) {
-          const existingQueueIds = new Set<string>()
-          const existingQueueLines: string[] = []
-          if (fs.existsSync(semanticaQueuePath)) {
-            for (const qln of fs.readFileSync(semanticaQueuePath, "utf-8").split("\n")) {
-              const s = qln.trim()
-              if (!s) continue
-              existingQueueLines.push(s)
-              try {
-                const parsed = JSON.parse(s)
-                if (parsed?.id) existingQueueIds.add(String(parsed.id))
-              } catch {
-                // preserve existing raw line
-              }
-            }
-          }
-          const nowIso = new Date().toISOString()
-          for (const item of queuedItems.slice(0, 30)) {
-            const cid =
-              "promo-" +
-              createHash("sha256")
-                .update(`${projectId}\n${item.section}\n${item.text}`)
-                .digest("hex")
-                .slice(0, 16)
-            if (existingQueueIds.has(cid)) continue
-            existingQueueIds.add(cid)
-            const cited = [...item.text.matchAll(/\/(?:home|tmp|var|etc|opt|usr)\/[A-Za-z0-9._/-]+/g)]
-              .map((m) => m[0])
-              .filter((p) => fs.existsSync(p))
-            const evRefs = [...new Set([ckptPath, ...cited])]
-            existingQueueLines.push(
-              JSON.stringify({
-                id: cid,
-                project: projectId,
-                convId,
-                section: item.section,
-                text: item.text,
-                evidenceRefs: evRefs,
-                status: "PENDING",
-                createdAt: nowIso,
-              }),
-            )
-            semanticaCandidatesQueued += 1
-          }
-          if (semanticaCandidatesQueued > 0) {
-            atomicWriteFileSync(semanticaQueuePath, existingQueueLines.join("\n") + "\n")
-          }
-        }
-      }
-    }
-
-    // Verify cited absolute paths on disk; flag stale citations without hallucinating
-    const citedPaths = [...new Set([...body.matchAll(/\/(?:home|tmp|var|etc|opt|usr)\/[A-Za-z0-9._/-]+/g)].map((m) => m[0]))]
-    const verifiedPaths: string[] = []
-    const stalePaths: string[] = []
-    for (const p of citedPaths) {
-      if (fs.existsSync(p)) verifiedPaths.push(p)
-      else stalePaths.push(p)
-    }
-
-    // EN-19 Byte-Safe Spillover (D-M4/D-M10): enforce BOTH <=180 lines AND <=9,600 bytes;
-    // preserve ALL `## ` section headings and archive OLDEST entries from the TOP (chronological FIFO),
-    // while archive-aware dedup prevents zombie bullets from ever cycling back to the bottom!
-    let trimmed = false
-    let finalBody = body
-    const rawLines = body.split("\n").filter((ln) => !/^- See MEMORY-dream-archive\.md \(\d+ entries\)/i.test(ln.trim()))
-    if (rawLines.length > 200 || Buffer.byteLength(body, "utf-8") > 10_240) {
-      const keptLines = [...rawLines]
-      const spilled: string[] = []
-      const buildCandidate = () => keptLines.join("\n").trimEnd()
-      while (
-        keptLines.length > 4 &&
-        (keptLines.length > 180 || Buffer.byteLength(buildCandidate(), "utf-8") > 9_600)
-      ) {
-        // Find the top-most (oldest) non-heading content line to archive
-        let dropIdx = -1
-        for (let i = 0; i < keptLines.length; i++) {
-          const t = keptLines[i].trim()
-          if (t && !t.startsWith("# ") && !t.startsWith("## ")) {
-            dropIdx = i
-            break
-          }
-        }
-        if (dropIdx < 0) break
-        const [dropped] = keptLines.splice(dropIdx, 1)
-        if (dropped && dropped.trim()) spilled.push(dropped)
-      }
-      if (spilled.length > 0) {
-        const archiveDedup = new Map<string, string>()
-        if (fs.existsSync(archivePath)) {
-          for (const ln of fs.readFileSync(archivePath, "utf-8").split("\n")) {
-            const tr = ln.trim()
-            if (!tr || tr.startsWith("# ") || isTransientNoiseLine(tr)) continue
-            const dk = normalizeMemoryDedupKey(tr)
-            if (dk && !archiveDedup.has(dk)) archiveDedup.set(dk, tr)
-          }
-        }
-        for (const ln of spilled) {
-          const tr = ln.trim()
-          if (!tr || isTransientNoiseLine(tr)) continue
-          const dk = normalizeMemoryDedupKey(tr)
-          if (dk && !archiveDedup.has(dk)) archiveDedup.set(dk, tr)
-        }
-        const uniqueArchiveLines = [...archiveDedup.values()]
-        const updatedArchive = `# Archived MEMORY entries\n\n${uniqueArchiveLines.join("\n")}\n`
-        atomicWriteFileSync(archivePath, updatedArchive)
-        const totalArchivedEntries = uniqueArchiveLines.length || spilled.length
-        finalBody = `${buildCandidate()}\n\n- See ${shardName} (${totalArchivedEntries} entries) — pruned during /${cmd}\n`
-        atomicWriteFileSync(memPath, finalBody)
-        trimmed = true
-      }
-    }
-
-    // Extract durable rules/decisions as candidate skills for TencentDB /v3/skill/create
-    const candidateSkills: Array<{ name: string; summary: string }> = []
-    for (const line of finalBody.split("\n")) {
-      const m = line.match(/^- \*\*([^*]{4,60})\*\*[:\s]+(.+)$/)
-      if (m) {
-        candidateSkills.push({
-          name: m[1].toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
-          summary: m[2].trim(),
-        })
-      }
-    }
-
-    // Eagerly index updated MEMORY.md / checkpoint.md into memory_fts so FTS5 search stays warm immediately
-    let reconciled: unknown = null
-    let reconcileError: string | null = null
+    let acpSessionId = ""
+    let res: { stopReason: string; cachedReadTokens: number; textOutput: string; toolCalls: string[] }
     try {
-      const memDb = openMemoryDb(memoryDbPath)
+      const acp = await openAcpSubagentSession({
+        agentName: "epochseal-dream",
+        cwd: projectDir,
+        addDirs: [root, resolveMimoDataDir(), worktree],
+        modelId,
+        initTimeoutMs: Math.min(25_000, timeoutMs),
+      })
+      acpSessionId = acp.sessionId
       try {
-        reconciled = await reconcileMemoryDb(memDb, { mimo: root })
+        // Note: `agents/epochseal-dream.md` already loads verbatim `agent/prompt/dream.txt` as system prompt.
+        // Pass concrete Antigravity runtime paths & SQLite table mapping without duplicating the 7KB prompt body.
+        const prompt = [
+          DREAM_TASK,
+          "",
+          `PROJECT_ID = ${projectId}`,
+          `MEMORY_ROOT = ${root}`,
+          `MEMORY_PATH = ${memPath}`,
+          `TRAJECTORY_DB_PATH = ${trajectoryDbPath}`,
+          "",
+          "## Antigravity Runtime Mapping",
+          "- Use built-in `read_file`, `edit_file`, `write_file`, and read-only `run_command` (`sqlite3 -readonly <TRAJECTORY_DB_PATH>`).",
+          "- SQLite tables in `TRAJECTORY_DB_PATH`: `session`, `message`, `part`, `task`, `actor`, `memory_fts`, `history_fts` (no `mimocode.db` or `actor_registry`).",
+          "- Consolidate directly into `MEMORY_PATH`, pruning stale/hook-denial slop and duplicate empty archive links, then stop cleanly.",
+        ].join("\n")
+        res = await acp.prompt(prompt, timeoutMs)
       } finally {
-        memDb.close()
+        await acp.close()
       }
+      recordExternalAcpActorFinish({
+        actorID,
+        sessionDir: auditDir,
+        telemetry: {
+          agentName: "epochseal-dream",
+          acpSessionId,
+          turns: 1,
+          cachedReadTokens: res.cachedReadTokens,
+          toolCalls: res.toolCalls,
+          splitoverTriggered: false,
+          retryReasons: [],
+          status: "success",
+        },
+      })
     } catch (err) {
-      reconcileError = err instanceof Error ? err.message : String(err)
+      recordExternalAcpActorFinish({
+        actorID,
+        sessionDir: auditDir,
+        telemetry: {
+          agentName: "epochseal-dream",
+          acpSessionId,
+          turns: 0,
+          cachedReadTokens: 0,
+          toolCalls: [],
+          splitoverTriggered: false,
+          retryReasons: [],
+          status: "failure",
+          error: err instanceof Error ? err.message : String(err),
+        },
+      })
+      throw err
     }
 
-    const distillPayload: Record<string, unknown> = {
-      ok: true,
-      mode: cmd,
-      intervalDays: cmd === "dream" ? 7 : 30,
+    // Record real SessionTable row with exact upstream AUTO_DREAM_TITLE
+    const now = Date.now()
+    Database.use((db) =>
+      db
+        .insert(SessionTable)
+        .values({
+          id: dreamSessionId,
+          project_id: ProjectID.make(projectId),
+          parent_id: null,
+          title: AUTO_DREAM_TITLE,
+          directory: worktree,
+          last_checkpoint_message_id: null,
+          time_created: now,
+          time_updated: now,
+        })
+        .run(),
+    )
+
+    const finalBody = fs.existsSync(memPath) ? fs.readFileSync(memPath, "utf-8") : ""
+    const eventBus = createProductionEventBus({
+      memoryRoot: root,
       projectId,
-      memoryPath: memPath,
-      lineCount: finalBody ? finalBody.split("\n").length : 0,
-      byteCount: Buffer.byteLength(finalBody, "utf-8"),
-      trimmed,
-      scrubbedNoiseCount,
-      verifiedPathsCount: verifiedPaths.length,
-      stalePaths,
-      promotedCount,
-      semanticaCandidatesQueued,
-      candidateSkills,
-      reconciled,
-      reconcileError,
-    }
-    if (v7On) {
-      distillPayload.semanticaQueuePath = semanticaQueuePath
-    }
+      journalPath: eventJournalPath,
+      tdaiBaseUrl: flagStr(flags, "tdai-url") || undefined,
+    })
+    const busOut = await eventBus.emit(
+      buildMemoryEventEnvelope({
+        kind: "dream.completed",
+        convId,
+        domainSlug: projectId,
+        acpAgentName: "epochseal-dream",
+        artifactPath: memPath,
+        watermarkStep: 0,
+        contentForHash: finalBody,
+        metadata: { projectId, acpSessionId, title: AUTO_DREAM_TITLE },
+      }),
+    )
 
     return {
       exitCode: 0,
-      payload: distillPayload,
+      payload: {
+        ok: true,
+        mode: "dream",
+        title: AUTO_DREAM_TITLE,
+        intervalDays: cfg.dream?.interval_days ?? 7,
+        projectId,
+        sessionTableId: dreamSessionId,
+        acpAgent: "epochseal-dream",
+        acpSessionId,
+        cachedReadTokens: res.cachedReadTokens,
+        promptBytes: dreamPromptBytes,
+        stopReason: res.stopReason,
+        toolCalls: res.toolCalls,
+        memoryPath: memPath,
+        byteCount: Buffer.byteLength(finalBody, "utf-8"),
+        busResults: busOut.results,
+      },
+    }
+  }
+
+  // ── SEPARATED `/distill` (30-day auto-dream.ts + real ACP `epochseal-distill` + candidateSkills consumer) ──
+  if (cmd === "distill") {
+    const worktree = flagStr(flags, "worktree", process.cwd())
+    const projectId = resolveEffectiveProjectId(flagStr(flags, "project"), flagStr(flags, "domain"), worktree)
+    const convId = flagStr(flags, "conv") || `distill-${Date.now()}`
+    const force = flagBool(flags, "force", false)
+
+    setMemoryRoot(root)
+    setActiveProject(projectId, worktree)
+    const projectDir = path.join(root, "projects", projectId)
+    fs.mkdirSync(projectDir, { recursive: true })
+    const memPath = migrateLegacyProjectMemorySync(projectDir)
+    const skillsDir = path.join(projectDir, "distilled-skills")
+    fs.mkdirSync(skillsDir, { recursive: true })
+
+    const cfg = Config.loadSync()
+    const due = force ? true : await Effect.runPromise(shouldAutoDistill(cfg))
+    if (!due) {
+      return {
+        exitCode: 0,
+        payload: {
+          ok: true,
+          mode: "distill",
+          title: AUTO_DISTILL_TITLE,
+          intervalDays: cfg.distill?.interval_days ?? 30,
+          skipped: true,
+          reason: "AUTO_DISTILL_NOT_DUE",
+          projectId,
+          memoryPath: memPath,
+          distilledSkillsDir: skillsDir,
+        },
+      }
+    }
+
+    const distillPromptBytes = Buffer.byteLength(loadVerbatimAgentPrompt("agent/prompt/distill.txt"), "utf-8")
+    const trajectoryDbPath = resolveTrajectoryDbPath()
+    const modelId = cfg.acpSubagent?.model || "gemini-4-hydrogen-high"
+    const timeoutMs = Math.max(15_000, Config.resolveAcpTimeoutSec(cfg) * 1000)
+    const distillSessionId = SessionID.ascending()
+    const auditDir = path.join(root, "sessions", convId)
+    const actorID = recordExternalAcpActorStart({
+      agentName: "epochseal-distill",
+      sessionID: distillSessionId,
+      parentSessionID: convId,
+      description: `Auto Distill workflow check for ${projectId}`,
+    })
+
+    let acpSessionId = ""
+    let res: { stopReason: string; cachedReadTokens: number; textOutput: string; toolCalls: string[] }
+    try {
+      const acp = await openAcpSubagentSession({
+        agentName: "epochseal-distill",
+        cwd: projectDir,
+        addDirs: [root, resolveMimoDataDir(), worktree],
+        modelId,
+        initTimeoutMs: Math.min(25_000, timeoutMs),
+      })
+      acpSessionId = acp.sessionId
+      try {
+        // Note: `agents/epochseal-distill.md` already loads verbatim `agent/prompt/distill.txt` as system prompt.
+        // Pass concrete Antigravity runtime paths & SQLite table mapping without duplicating the 8.7KB prompt body.
+        const prompt = [
+          DISTILL_TASK,
+          "",
+          `PROJECT_ID = ${projectId}`,
+          `MEMORY_ROOT = ${root}`,
+          `MEMORY_PATH = ${memPath}`,
+          `TRAJECTORY_DB_PATH = ${trajectoryDbPath}`,
+          `DISTILLED_SKILLS_DIR = ${skillsDir}`,
+          "",
+          "## Antigravity Runtime Mapping",
+          "- Use built-in `read_file`, `edit_file`, `write_file`, and read-only `run_command` (`sqlite3 -readonly <TRAJECTORY_DB_PATH>`).",
+          "- SQLite tables in `TRAJECTORY_DB_PATH`: `session`, `message`, `part`, `task`, `actor`, `memory_fts`, `history_fts` (no `mimocode.db` or `actor_registry`).",
+          "- Write any high-confidence new skill strictly to `<DISTILLED_SKILLS_DIR>/<slug>/SKILL.md` with YAML frontmatter (`---\\nname: ...\\ndescription: ...\\n---`); if nothing repeated, create 0 skills and report cleanly.",
+        ].join("\n")
+        res = await acp.prompt(prompt, timeoutMs)
+      } finally {
+        await acp.close()
+      }
+      recordExternalAcpActorFinish({
+        actorID,
+        sessionDir: auditDir,
+        telemetry: {
+          agentName: "epochseal-distill",
+          acpSessionId,
+          turns: 1,
+          cachedReadTokens: res.cachedReadTokens,
+          toolCalls: res.toolCalls,
+          splitoverTriggered: false,
+          retryReasons: [],
+          status: "success",
+        },
+      })
+    } catch (err) {
+      recordExternalAcpActorFinish({
+        actorID,
+        sessionDir: auditDir,
+        telemetry: {
+          agentName: "epochseal-distill",
+          acpSessionId,
+          turns: 0,
+          cachedReadTokens: 0,
+          toolCalls: [],
+          splitoverTriggered: false,
+          retryReasons: [],
+          status: "failure",
+          error: err instanceof Error ? err.message : String(err),
+        },
+      })
+      throw err
+    }
+
+    // Record real SessionTable row with exact upstream AUTO_DISTILL_TITLE
+    const now = Date.now()
+    Database.use((db) =>
+      db
+        .insert(SessionTable)
+        .values({
+          id: distillSessionId,
+          project_id: ProjectID.make(projectId),
+          parent_id: null,
+          title: AUTO_DISTILL_TITLE,
+          directory: worktree,
+          last_checkpoint_message_id: null,
+          time_created: now,
+          time_updated: now,
+        })
+        .run(),
+    )
+
+    // Consume candidateSkills -> write SKILL.md under projects/<slug>/distilled-skills/ AND POST :8420 /v3/skill/create!
+    const candidateSkills = extractCandidateSkillsFromProject(projectDir, res.textOutput)
+    const consumed = await consumeCandidateSkills(
+      projectDir,
+      projectId,
+      convId,
+      candidateSkills,
+      flagStr(flags, "tdai-url") || undefined,
+    )
+
+    const finalBody = fs.existsSync(memPath) ? fs.readFileSync(memPath, "utf-8") : ""
+    const eventBus = createProductionEventBus({
+      memoryRoot: root,
+      projectId,
+      journalPath: eventJournalPath,
+      tdaiBaseUrl: flagStr(flags, "tdai-url") || undefined,
+    })
+    const busOut = await eventBus.emit(
+      buildMemoryEventEnvelope({
+        kind: "distill.completed",
+        convId,
+        domainSlug: projectId,
+        acpAgentName: "epochseal-distill",
+        artifactPath: consumed.skillsWritten[0] || memPath,
+        watermarkStep: 0,
+        contentForHash: finalBody + consumed.skillsWritten.join("\n"),
+        metadata: {
+          projectId,
+          acpSessionId,
+          title: AUTO_DISTILL_TITLE,
+          skillsWrittenCount: consumed.skillsWritten.length,
+        },
+      }),
+    )
+
+    return {
+      exitCode: 0,
+      payload: {
+        ok: true,
+        mode: "distill",
+        title: AUTO_DISTILL_TITLE,
+        intervalDays: cfg.distill?.interval_days ?? 30,
+        projectId,
+        sessionTableId: distillSessionId,
+        acpAgent: "epochseal-distill",
+        acpSessionId,
+        cachedReadTokens: res.cachedReadTokens,
+        promptBytes: distillPromptBytes,
+        stopReason: res.stopReason,
+        toolCalls: res.toolCalls,
+        memoryPath: memPath,
+        distilledSkillsDir: consumed.distilledSkillsDir,
+        skillsWritten: consumed.skillsWritten,
+        candidateSkills: candidateSkills.map((s) => ({ name: s.name, summary: s.summary })),
+        tdaiSkillStatuses: consumed.tdaiStatuses,
+        busResults: busOut.results,
+      },
     }
   }
 
   return { exitCode: 1, payload: { ok: false, code: "UNKNOWN_COMMAND", cmd } }
 }
 
+function flushStdoutAndExit(payload: Record<string, unknown>, exitCode: number): never {
+  const buf = Buffer.from(JSON.stringify(payload) + "\n", "utf-8")
+  let offset = 0
+  while (offset < buf.length) {
+    try {
+      const written = fs.writeSync(1, buf, offset, buf.length - offset)
+      if (written <= 0) break
+      offset += written
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code
+      if (code === "EAGAIN" || code === "EWOULDBLOCK" || code === "EINTR") {
+        Bun.sleepSync(1)
+        continue
+      }
+      throw err
+    }
+  }
+  process.exit(exitCode)
+}
+
 if (import.meta.main) {
   runEpochMemoryCli(process.argv.slice(2))
-    .then(({ exitCode, payload }) => {
-      process.stdout.write(JSON.stringify(payload) + "\n")
-      process.exit(exitCode)
-    })
-    .catch((err) => {
-      process.stdout.write(
-        JSON.stringify({
+    .then(({ exitCode, payload }) => flushStdoutAndExit(payload, exitCode))
+    .catch((err) =>
+      flushStdoutAndExit(
+        {
           ok: false,
           code: "INTERNAL_ERROR",
           detail: err instanceof Error ? err.message : String(err),
-        }) + "\n",
-      )
-      process.exit(1)
-    })
+        },
+        1,
+      ),
+    )
 }

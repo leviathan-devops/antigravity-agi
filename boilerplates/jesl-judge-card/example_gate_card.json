@@ -1,0 +1,36 @@
+{
+  "$schema": "jesl-judge-card-v2",
+  "id": "example-ship-readiness-gate",
+  "title": "Pre-Ship Verification Gate (JESL Judge Card)",
+  "description": "Evaluates factual runtime receipts in a single batched System One pass using weakest-clause composition (min, never average).",
+  "questions": {
+    "q_tests_executed": {
+      "type": "noul",
+      "instructions": "Does the factual state contain executed test output with exit code 0 and passing assertions?",
+      "criteria": {
+        "true_description": "Explicit executed test runner output showing passing counts and exit code 0.",
+        "false_description": "Prose claim without executed command output, or any failing test."
+      }
+    },
+    "q_zero_stubs": {
+      "type": "noul",
+      "instructions": "Does the factual state confirm zero placeholder stubs or skipped verification gates?",
+      "criteria": {
+        "true_description": "Live verification passed with zero stubs, TODOs, or skipped checks.",
+        "false_description": "Mentions mocks-only, skipped gates, TODO placeholders, or unverified components."
+      }
+    },
+    "q_route_action": {
+      "type": "choice",
+      "instructions": "Which deployment action does the factual state justify?",
+      "choices": ["ship", "hold_for_fix", "escalate_review"]
+    }
+  },
+  "policy": {
+    "composition": "weakest",
+    "required_true": ["q_tests_executed", "q_zero_stubs"],
+    "required_false": [],
+    "allow_floor": 0.75,
+    "deny_ceiling": 0.35
+  }
+}

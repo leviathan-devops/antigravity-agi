@@ -1,0 +1,49 @@
+{
+  "$schema": "trident-workflow-v1",
+  "meta": {
+    "name": "event-bus",
+    "tier": 1,
+    "description": "LASME backplane: admit a typed event, write a bus triplet, seal the journal.",
+    "kernelKind": "tier1-machine",
+    "caps": [
+      "Shell",
+      "Fs"
+    ]
+  },
+  "nodes": [
+    {
+      "id": "seed",
+      "type": "gate"
+    },
+    {
+      "id": "receipt",
+      "type": "triplet-writer",
+      "config": {
+        "triplet": {
+          "pattern": "bus.event.admitted",
+          "state": "PASS",
+          "anchor": "event-bus:1"
+        }
+      }
+    },
+    {
+      "id": "sink",
+      "type": "journal-sink"
+    }
+  ],
+  "edges": [
+    {
+      "from": "seed",
+      "to": "receipt",
+      "via": "seed"
+    },
+    {
+      "from": "receipt",
+      "to": "sink",
+      "via": "data"
+    }
+  ],
+  "vars": {
+    "event": "bash.tool.after"
+  }
+}

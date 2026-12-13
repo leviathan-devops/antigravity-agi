@@ -623,7 +623,61 @@ def cmd_stamp_phase_z2(args: argparse.Namespace) -> None:
     )
 
 
-def _collect_release_gate_reasons(data: dict[str, Any], live_sha: str, *, require_z2: bool = False) -> list[str]:
+def cmd_stamp_theatricality_gate(args: argparse.Namespace) -> None:
+    """Lock 20: Stamp signed reject-only theatricality_gate.py receipt bound to live tree_sha256."""
+    ledger_path = Path(args.ledger)
+    data = _load_ledger(ledger_path, project=args.project or "", src_dirs=args.src or None)
+    src_dirs = args.src or data.get("src_dirs") or []
+    live_sha = compute_tree_sha256(src_dirs)
+    _sync_tree_sha(data, live_sha)
+
+    proof = gcl.verify_theatricality_receipt(
+        args.receipt,
+        expected_tree_sha=live_sha,
+        require_key2=not bool(getattr(args, "allow_key1_only", False)),
+    )
+    if not proof["ok"]:
+        _fail(proof["code"], str(proof.get("detail") or proof.get("rules") or "Theatricality gate rejected"), {"theatricality": proof})
+
+    data["require_theatricality_gate"] = True
+    data["stamps"]["lock20_theatricality_gate"] = {
+        "tree_sha256": live_sha,
+        "at": _now(),
+        "verdict": "ZERO_REJECTIONS_DETECTED",
+        "receipt_sha256": proof["receipt_sha256"],
+        "graphify_nodes": proof["graphify_nodes"],
+        "key2_status": proof["key2_status"],
+        "rejection_count": 0,
+        "summary": str(getattr(args, "summary", "") or ""),
+    }
+    gcl.append_chained_history(
+        data,
+        {
+            "event": "STAMP_LOCK20_THEATRICALITY_GATE",
+            "tree_sha256": live_sha[:16],
+            "receipt_sha256": proof["receipt_sha256"],
+            "graphify_nodes": proof["graphify_nodes"],
+        },
+    )
+    _save_ledger(ledger_path, data)
+    _ok(
+        {
+            "code": "LOCK20_THEATRICALITY_STAMPED",
+            "verdict": "ZERO_REJECTIONS_DETECTED",
+            "tree_sha256": live_sha,
+            "receipt_sha256": proof["receipt_sha256"],
+            "graphify_nodes": proof["graphify_nodes"],
+        }
+    )
+
+
+def _collect_release_gate_reasons(
+    data: dict[str, Any],
+    live_sha: str,
+    *,
+    require_z2: bool = False,
+    require_theatricality: bool = False,
+) -> list[str]:
     reasons: list[str] = []
     if data.get("current_tree_sha256") != live_sha:
         reasons.append(f"TREE_SHA_DRIFT(ledger={str(data.get('current_tree_sha256'))[:12]} != live={live_sha[:12]})")
@@ -635,10 +689,17 @@ def _collect_release_gate_reasons(data: dict[str, Any], live_sha: str, *, requir
     req_stamps = ["phase_a_regression", "phase_b_defects", "phase_c1_persistent_hydrogen", "phase_c2_fresh_hydrogen"]
     if require_z2:
         req_stamps.append("phase_z2_live_verified")
+    if require_theatricality or bool(data.get("require_theatricality_gate")):
+        req_stamps.append("lock20_theatricality_gate")
     for req in req_stamps:
         st = stamps.get(req)
         if not isinstance(st, dict) or st.get("tree_sha256") != live_sha:
             reasons.append(f"MISSING_OR_STALE_STAMP({req})")
+
+    t_st = stamps.get("lock20_theatricality_gate")
+    if isinstance(t_st, dict):
+        if t_st.get("verdict") != "ZERO_REJECTIONS_DETECTED" or int(t_st.get("rejection_count") or 0) > 0:
+            reasons.append("LOCK20_THEATRICALITY_REJECTIONS_PRESENT")
 
     pb = stamps.get("phase_b_defects") or {}
     if int(pb.get("cards_total") or 0) <= 0 or int(pb.get("cards_passed") or 0) != int(pb.get("cards_total") or 0):
@@ -667,7 +728,9 @@ def cmd_verify_release_gate(args: argparse.Namespace) -> None:
     src_dirs = args.src or data.get("src_dirs") or []
     live_sha = compute_tree_sha256(src_dirs)
 
-    reasons = _collect_release_gate_reasons(data, live_sha, require_z2=False)
+    reasons = _collect_release_gate_reasons(
+        data, live_sha, require_z2=False, require_theatricality=bool(getattr(args, "require_theatricality", False))
+    )
     if reasons:
         _fail("RELEASE_GATE_BLOCKED", "; ".join(reasons), {"tree_sha256": live_sha, "reasons": reasons})
 
@@ -681,6 +744,7 @@ def cmd_verify_release_gate(args: argparse.Namespace) -> None:
             "c1_auditor": (stamps.get("phase_c1_persistent_hydrogen") or {}).get("auditor_id"),
             "c2_auditor": (stamps.get("phase_c2_fresh_hydrogen") or {}).get("auditor_id"),
             "closed_defects": len(data.get("defects", [])),
+            "lock20_theatricality_stamped": isinstance(stamps.get("lock20_theatricality_gate"), dict),
         }
     )
 
@@ -693,7 +757,9 @@ def cmd_verify_goal_closure(args: argparse.Namespace) -> None:
     src_dirs = args.src or data.get("src_dirs") or []
     live_sha = compute_tree_sha256(src_dirs)
 
-    reasons = _collect_release_gate_reasons(data, live_sha, require_z2=True)
+    reasons = _collect_release_gate_reasons(
+        data, live_sha, require_z2=True, require_theatricality=bool(getattr(args, "require_theatricality", False))
+    )
     if reasons:
         _fail("GOAL_CLOSURE_INCOMPLETE", "; ".join(reasons), {"tree_sha256": live_sha, "reasons": reasons})
 
@@ -801,14 +867,25 @@ def main() -> None:
     p_z2.add_argument("--summary", default="")
     p_z2.set_defaults(func=cmd_stamp_phase_z2)
 
+    p_tg = sub.add_parser("stamp-theatricality-gate")
+    p_tg.add_argument("--ledger", required=True)
+    p_tg.add_argument("--project", default="")
+    p_tg.add_argument("--src", action="append", default=[])
+    p_tg.add_argument("--receipt", required=True, help="Signed tg1: receipt JSON from theatricality_gate.py")
+    p_tg.add_argument("--allow-key1-only", action="store_true")
+    p_tg.add_argument("--summary", default="")
+    p_tg.set_defaults(func=cmd_stamp_theatricality_gate)
+
     p_v = sub.add_parser("verify-release-gate")
     p_v.add_argument("--ledger", required=True)
     p_v.add_argument("--src", action="append", default=[])
+    p_v.add_argument("--require-theatricality", action="store_true", help="Enforce Lock 20 signed theatricality receipt")
     p_v.set_defaults(func=cmd_verify_release_gate)
 
     p_vc = sub.add_parser("verify-goal-closure")
     p_vc.add_argument("--ledger", required=True)
     p_vc.add_argument("--src", action="append", default=[])
+    p_vc.add_argument("--require-theatricality", action="store_true", help="Enforce Lock 20 signed theatricality receipt")
     p_vc.set_defaults(func=cmd_verify_goal_closure)
 
     args = ap.parse_args()

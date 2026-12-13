@@ -1,0 +1,113 @@
+{
+  "board": "board/reference-board.json",
+  "generatedAt": "2026-11-04T13:30:51.418Z",
+  "verdict": "PASS",
+  "checks": [
+    {
+      "name": "drc.compileCard",
+      "expected": "Right",
+      "observed": "Right",
+      "pass": true
+    },
+    {
+      "name": "drc.diagnose.errors",
+      "expected": "0",
+      "observed": "0",
+      "pass": true
+    },
+    {
+      "name": "erc.openPins",
+      "expected": "[]",
+      "observed": "[]",
+      "pass": true
+    },
+    {
+      "name": "erc.cycles",
+      "expected": "[]",
+      "observed": "[]",
+      "pass": true
+    },
+    {
+      "name": "run.golden.refused",
+      "expected": "null",
+      "observed": "null",
+      "pass": true
+    },
+    {
+      "name": "run.golden.verdicts",
+      "expected": "{\"XK1\":\"PASS\",\"U7\":\"PASS\",\"XK2\":\"PASS\",\"U8\":\"PASS\",\"U9\":\"PASS\"}",
+      "observed": "{\"XK1\":\"PASS\",\"U7\":\"PASS\",\"XK2\":\"PASS\",\"U8\":\"PASS\",\"U9\":\"PASS\"}",
+      "pass": true
+    },
+    {
+      "name": "run.golden.batches",
+      "expected": "[[\"XK1\"],[\"U7\"],[\"XK2\"],[\"U8\"],[\"U9\"]]",
+      "observed": "[[\"XK1\"],[\"U7\"],[\"XK2\"],[\"U8\"],[\"U9\"]]",
+      "pass": true
+    },
+    {
+      "name": "run.golden.verifyChain",
+      "expected": "true",
+      "observed": "true",
+      "pass": true
+    },
+    {
+      "name": "neg.creep.XK1",
+      "expected": "FAIL",
+      "observed": "FAIL",
+      "pass": true
+    },
+    {
+      "name": "neg.creep.U7",
+      "expected": "FAIL",
+      "observed": "FAIL",
+      "pass": true
+    },
+    {
+      "name": "neg.creep.U8",
+      "expected": "FAIL",
+      "observed": "FAIL",
+      "pass": true
+    },
+    {
+      "name": "neg.unpowered.refused",
+      "expected": "[JESL CAP-UNBOUND]",
+      "observed": "[JESL CAP-UNBOUND]",
+      "pass": true
+    },
+    {
+      "name": "neg.tampered.verifyChain",
+      "expected": "false",
+      "observed": "false",
+      "pass": true
+    }
+  ],
+  "golden": {
+    "verdicts": {
+      "XK1": "PASS",
+      "U7": "PASS",
+      "XK2": "PASS",
+      "U8": "PASS",
+      "U9": "PASS"
+    },
+    "batches": [
+      [
+        "XK1"
+      ],
+      [
+        "U7"
+      ],
+      [
+        "XK2"
+      ],
+      [
+        "U8"
+      ],
+      [
+        "U9"
+      ]
+    ],
+    "journalRows": 10
+  },
+  "diagnostics": []
+}

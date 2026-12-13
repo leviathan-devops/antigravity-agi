@@ -1,0 +1,74 @@
+{
+  "$schema": "trident-workflow-v1",
+  "meta": {
+    "name": "kernel-builder",
+    "tier": 1,
+    "description": "Master Kernel MK-3: KERNEL-SPEC in → emit → tsc-gate → recursive cast → generated proof → receipt. Eight nodes. One Effect runtime."
+  },
+  "nodes": [
+    { "id": "seed", "type": "gate" },
+    {
+      "id": "emit",
+      "type": "shell-exec",
+      "config": {
+        "cmd": "bun run kernels/kernel-builder/emit.ts kernels/kernel-builder/fixtures/golden-blueprint.json",
+        "timeoutMs": 60000
+      }
+    },
+    {
+      "id": "tsc-gate",
+      "type": "shell-exec",
+      "config": {
+        "cmd": "bunx tsc --noEmit",
+        "timeoutMs": 120000
+      }
+    },
+    {
+      "id": "validate",
+      "type": "workflow-machine",
+      "config": { "workflowKey": "stdout" }
+    },
+    {
+      "id": "prove",
+      "type": "shell-exec",
+      "config": {
+        "cmd": "bun run kernels/scope-check/proof.ts",
+        "timeoutMs": 60000
+      }
+    },
+    {
+      "id": "assert-sub",
+      "type": "gate",
+      "config": {
+        "asserts": [
+          { "path": "$.verdict", "op": "eq", "value": "PASS" },
+          { "path": "$.exitCode", "op": "eq", "value": 0 }
+        ]
+      }
+    },
+    {
+      "id": "receipt",
+      "type": "triplet-writer",
+      "config": {
+        "triplet": {
+          "pattern": "master-kernel.built",
+          "state": "PASS",
+          "anchor": "kernel-builder:mk3-eight-node"
+        }
+      }
+    },
+    { "id": "sink", "type": "journal-sink" }
+  ],
+  "edges": [
+    { "from": "seed", "to": "emit", "via": "seed" },
+    { "from": "emit", "to": "tsc-gate", "via": "stdout" },
+    { "from": "emit", "to": "validate", "via": "stdout" },
+    { "from": "tsc-gate", "to": "validate", "via": "tscOk" },
+    { "from": "validate", "to": "prove", "via": "verdict" },
+    { "from": "validate", "to": "assert-sub", "via": "verdict" },
+    { "from": "prove", "to": "assert-sub", "via": "exitCode" },
+    { "from": "assert-sub", "to": "receipt", "via": "gate" },
+    { "from": "receipt", "to": "sink", "via": "data" }
+  ],
+  "vars": {}
+}

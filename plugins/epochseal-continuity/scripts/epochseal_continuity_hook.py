@@ -47,9 +47,15 @@ import epochseal_hot_fact_gc as hot_gc  # noqa: E402
 import epochseal_stop_auditor as stop_auditor  # noqa: E402
 import epochseal_memory_http_bridge as bridge  # noqa: E402
 
-OPERATOR_PROFILE_PATH = Path("~/.antigravity-agi/data/docs/OPERATOR_COGNITIVE_PROFILE_V1.md").expanduser()
+OPERATOR_PROFILE_PATH = Path(
+    "$HOME/WORKSPACE/Antigravity/docs/OPERATOR_COGNITIVE_PROFILE_V1.md"
+)
 HOOK_STDOUT_HARD_CAP_BYTES = 14_336
-DETACHED_CHECKPOINT_THRESHOLDS = (40, 60, 80, 88)
+DETACHED_CHECKPOINT_THRESHOLDS = (40, 60, 80, 88, 94)
+_GENERIC_WORKSPACE_NAMES = frozenset({
+    "shared_workspace", "shared-workspace", "antigravity", "jarvis_workspace",
+    "repos", "worktrees", "no-workspace", "default", "tmp", "home",
+})
 PRE_COMPACT_WARN_PCT = float(os.environ.get("AGY_PRE_COMPACT_WARN_PCT", "82.0"))
 PIN_REFRESH_TURN_INTERVAL = int(os.environ.get("AGY_PIN_REFRESH_TURNS", "12"))
 PIN_REFRESH_TOOL_INTERVAL = int(os.environ.get("AGY_PIN_REFRESH_TOOLS", "35"))
@@ -152,8 +158,8 @@ def _load_state() -> dict[str, Any]:
         if isinstance(d, dict):
             d.setdefault("conversations", {})
             return d
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_continuity_hook] _load_state: {type(_exc).__name__}: {_exc}\n")
     return {"conversations": {}}
 
 
@@ -231,8 +237,8 @@ def _save_turn0_sentinel_map(data: dict[str, Any]) -> None:
     if not data:
         try:
             p.unlink(missing_ok=True)
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[epochseal_continuity_hook] _save_turn0_sentinel_map: {type(_exc).__name__}: {_exc}\n")
         return
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
@@ -291,7 +297,8 @@ def _disarm_intercom_grants_on_compaction(conv_id: str) -> int:
             return int((c1.rowcount or 0) + (c2.rowcount or 0))
         finally:
             con.close()
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_continuity_hook] _disarm_intercom_grants_on_compaction: {type(_exc).__name__}: {_exc}\n")
         return 0
 
 
@@ -318,47 +325,110 @@ def _find_git_root_for_path(path_str: str) -> str:
             if cur.parent == cur:
                 return ""
             cur = cur.parent
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_continuity_hook] _find_git_root_for_path: {type(_exc).__name__}: {_exc}\n")
         return ""
 
 
+def _canonical_repo_name_for_git_root(git_root: str) -> str:
+    """ES-BUG-04: Resolve canonical parent repo name for git worktrees via --git-common-dir."""
+    if not git_root:
+        return ""
+    home = Path.home().resolve()
+    gr_path = Path(git_root).expanduser().resolve()
+    fallback = gr_path.name
+    try:
+        cd = subprocess.run(
+            ["git", "-C", str(gr_path), "rev-parse", "--git-common-dir"],
+            capture_output=True, text=True, timeout=1.5,
+        )
+        if cd.returncode == 0 and (cd.stdout or "").strip():
+            raw_cd = cd.stdout.strip()
+            cd_path = (gr_path / raw_cd).resolve() if not Path(raw_cd).is_absolute() else Path(raw_cd).resolve()
+            if cd_path.name == ".git" and cd_path.parent != home:
+                parent_name = cd_path.parent.name
+                if parent_name and parent_name.lower() not in _GENERIC_WORKSPACE_NAMES:
+                    return parent_name
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_continuity_hook] _canonical_repo_name_for_git_root: {type(_exc).__name__}: {_exc}\n")
+    return fallback
+
+
+def _resolve_surface_git_root(conv_id: str) -> str:
+    """ES-BUG-04: Infer the active non-generic git repo/worktree from conv_id's recent write-weighted working_surface."""
+    if not conv_id:
+        return ""
+    specific_scores: dict[str, float] = {}
+    generic_scores: dict[str, float] = {}
+    try:
+        con = epoch_continuity._connect()
+        try:
+            rows = con.execute(
+                "SELECT item_key, status FROM working_surface WHERE session_id = ? AND kind = 'file' ORDER BY updated_at DESC LIMIT 24",
+                (conv_id,),
+            ).fetchall()
+        finally:
+            con.close()
+        if not rows:
+            rows = [(fp, "edited") for fp in epoch_continuity.get_working_surface_files(conv_id, limit=24)]
+        for rank_idx, (fp, status) in enumerate(rows):
+            gr = _find_git_root_for_path(str(fp or ""))
+            if not gr:
+                continue
+            st = str(status or "").lower()
+            w = (3.0 if st in ("edited", "written", "shell_written", "created") else 1.0) * (1.0 / (1.0 + 0.12 * rank_idx))
+            bname = Path(gr).name.lower()
+            if bname in _GENERIC_WORKSPACE_NAMES:
+                generic_scores[gr] = generic_scores.get(gr, 0.0) + w
+            else:
+                specific_scores[gr] = specific_scores.get(gr, 0.0) + w
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_continuity_hook] _resolve_surface_git_root: {type(_exc).__name__}: {_exc}\n")
+    if specific_scores:
+        return max(specific_scores.items(), key=lambda kv: kv[1])[0]
+    try:
+        ag = epoch_continuity.get_active_goal(conv_id) or {}
+        for fp in (ag.get("governing_spec_paths") or []) + (ag.get("oracle_paths") or []):
+            gr = _find_git_root_for_path(str(fp))
+            if gr:
+                bname = Path(gr).name.lower()
+                if bname not in _GENERIC_WORKSPACE_NAMES:
+                    specific_scores[gr] = specific_scores.get(gr, 0.0) + 1.0
+                else:
+                    generic_scores[gr] = generic_scores.get(gr, 0.0) + 1.0
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_continuity_hook] _resolve_surface_git_root: {type(_exc).__name__}: {_exc}\n")
+    if specific_scores:
+        return max(specific_scores.items(), key=lambda kv: kv[1])[0]
+    if generic_scores:
+        return max(generic_scores.items(), key=lambda kv: kv[1])[0]
+    return ""
+
+
 def _resolve_workspace_cwd(payload: dict[str, Any]) -> str:
-    """BUG-ES-02 + OPEN-05: Resolve real git repo root from payload cwd/workspacePaths or working_surface/active_goal."""
+    """BUG-ES-02 + OPEN-05 + ES-BUG-04: Resolve active repo/worktree root, preferring working_surface over generic Workspace/Antigravity containers."""
     raw_cwd = str(payload.get("cwd") or payload.get("workspacePath") or "").strip()
     if not raw_cwd:
         wpaths = payload.get("workspacePaths")
         if isinstance(wpaths, list) and wpaths:
             raw_cwd = str(wpaths[0] or "").strip()
     home = Path.home().resolve()
+    conv_id = str(payload.get("conversationId") or "").strip()
+    resolved_raw = ""
     if raw_cwd and not _is_virtual_fs_path(raw_cwd):
         try:
             rp = Path(raw_cwd).expanduser().resolve()
             if rp != home and rp.exists():
-                return str(rp)
-        except Exception:
-            pass
-    conv_id = str(payload.get("conversationId") or "").strip()
+                resolved_raw = str(rp)
+        except Exception as _exc:
+            sys.stderr.write(f"[epochseal_continuity_hook] _resolve_workspace_cwd: {type(_exc).__name__}: {_exc}\n")
+    if resolved_raw and Path(resolved_raw).name.lower() not in _GENERIC_WORKSPACE_NAMES:
+        return resolved_raw
     if conv_id:
-        counts: dict[str, int] = {}
-        try:
-            for fp in epoch_continuity.get_working_surface_files(conv_id, limit=24):
-                gr = _find_git_root_for_path(fp)
-                if gr:
-                    counts[gr] = counts.get(gr, 0) + 1
-        except Exception:
-            pass
-        if not counts:
-            try:
-                ag = epoch_continuity.get_active_goal(conv_id) or {}
-                for fp in (ag.get("governing_spec_paths") or []) + (ag.get("oracle_paths") or []):
-                    gr = _find_git_root_for_path(str(fp))
-                    if gr:
-                        counts[gr] = counts.get(gr, 0) + 1
-            except Exception:
-                pass
-        if counts:
-            return max(counts.items(), key=lambda kv: kv[1])[0]
-    return ""
+        surf_root = _resolve_surface_git_root(conv_id)
+        if surf_root:
+            return surf_root
+    return resolved_raw
 
 
 def _workspace_git_context(payload: dict[str, Any], *, include_git_status: bool = True) -> dict[str, Any]:
@@ -372,7 +442,7 @@ def _workspace_git_context(payload: dict[str, Any], *, include_git_status: bool 
             top = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=1.5)
             if top.returncode == 0 and Path(top.stdout.strip()).resolve() != home:
                 git_root = top.stdout.strip()
-                ws_name = Path(git_root).name
+                ws_name = _canonical_repo_name_for_git_root(git_root)
                 if include_git_status:
                     br = subprocess.run(["git", "-C", git_root, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, timeout=1.5)
                     if br.returncode == 0:
@@ -462,8 +532,8 @@ def _spawn_detached_checkpoint_writer(
             if err_fh is not None:
                 try:
                     err_fh.close()
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    sys.stderr.write(f"[epochseal_continuity_hook] _spawn_detached_checkpoint_writer: {type(_exc).__name__}: {_exc}\n")
 
     cli = _resolve_epoch_memory_cli()
     bun_bin = shutil.which("bun") or (str(Path.home() / ".bun/bin/bun") if (Path.home() / ".bun/bin/bun").is_file() else "")
@@ -471,9 +541,9 @@ def _spawn_detached_checkpoint_writer(
         return False
     dom_slug = bridge.read_domain_anchor_ro(conv_id, proj, worktree)
     write_cmd = [
-        bun_bin, str(cli), "write-checkpoint",
+        bun_bin, str(cli), "run-checkpoint",
         "--conv", conv_id, "--project", proj, "--domain", dom_slug,
-        "--threshold", str(int(threshold)), "--mode", "deterministic", "--root", md_root,
+        "--threshold", str(int(threshold)), "--root", md_root,
     ]
     if transcript_path:
         write_cmd.extend(["--transcript", transcript_path])
@@ -485,37 +555,52 @@ def _spawn_detached_checkpoint_writer(
             start_new_session=True, close_fds=True,
         )
         return True
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_continuity_hook] _spawn_detached_checkpoint_writer: {type(_exc).__name__}: {_exc}\n")
         return False
 
 
-def _spawn_detached_dream_distill(conv_id: str, project_slug: str, *, run_dream: bool = False) -> bool:
-    if os.environ.get("AGY_DISABLE_DETACHED_WRITER") == "1":
-        return False
+_PRUNE_THRESHOLD_CACHE: dict[int, tuple[float, ...]] = {}
+
+
+def _resolve_prune_thresholds_pct(effective_ceiling: int) -> tuple[float, ...]:
+    """Resolve checkpoint trigger percentage ladder via real upstream `session/prune.ts`
+    (`epoch-memory-cli.ts check-thresholds`), cached per window size with safe fallback."""
+    win = max(64_000, int(effective_ceiling or 512_000))
+    cached = _PRUNE_THRESHOLD_CACHE.get(win)
+    if cached:
+        return cached
     cli = _resolve_epoch_memory_cli()
-    bun_bin = shutil.which("bun") or (str(Path.home() / ".bun/bin/bun") if (Path.home() / ".bun/bin/bun").is_file() else "")
-    if not cli or not bun_bin or not conv_id:
-        return False
-    md_root = str(_epoch_markdown_root())
-    proj = project_slug or "default"
-    cmds = [[bun_bin, str(cli), "distill", "--conv", conv_id, "--project", proj, "--root", md_root]]
-    if run_dream:
-        cmds.append([bun_bin, str(cli), "dream", "--project", proj, "--root", md_root])
-    try:
-        subprocess.Popen(
-            ["/bin/sh", "-c", "; ".join(" ".join(shlex.quote(x) for x in c) for c in cmds)],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True, close_fds=True,
-        )
-        return True
-    except Exception:
-        return False
+    bun_bin = shutil.which("bun") or (
+        str(Path.home() / ".bun/bin/bun") if (Path.home() / ".bun/bin/bun").is_file() else ""
+    )
+    if cli and bun_bin:
+        try:
+            proc = subprocess.run(
+                [bun_bin, str(cli), "check-thresholds", "--window-size", str(win), "--current-tokens", "0"],
+                capture_output=True,
+                text=True,
+                timeout=3.0,
+            )
+            if proc.returncode == 0 and (proc.stdout or "").strip():
+                data = json.loads(proc.stdout.strip().splitlines()[-1])
+                raw_pcts = data.get("thresholdPcts")
+                if not isinstance(raw_pcts, list) or not raw_pcts:
+                    raw_toks = data.get("thresholds") or []
+                    raw_pcts = [round((float(t) / float(win)) * 100.0, 1) for t in raw_toks if float(t) > 0]
+                pcts = tuple(sorted({float(p) for p in raw_pcts if 0.0 < float(p) < 100.0}))
+                if pcts:
+                    _PRUNE_THRESHOLD_CACHE[win] = pcts
+                    return pcts
+        except Exception as _exc:
+            sys.stderr.write(f"[epochseal_continuity_hook] _resolve_prune_thresholds_pct: {type(_exc).__name__}: {_exc}\n")
+    return tuple(float(t) for t in DETACHED_CHECKPOINT_THRESHOLDS)
 
 
 def _fetch_mimocode_rebuild_bundle(
     conv_id: str,
     project_slug: str,
-    max_bytes: int = 1520,
+    max_bytes: int = 9500,
     domain_slug: str = "",
     worktree: str = "",
 ) -> str:
@@ -535,7 +620,7 @@ def _fetch_mimocode_rebuild_bundle(
             cmd.extend(["--domain", domain_slug])
         if worktree:
             cmd.extend(["--worktree", worktree])
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5.0)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=6.5)
         if proc.returncode != 0 or not (proc.stdout or "").strip():
             bridge.log_hook_error("PreInvocation", "epochseal._fetch_mimocode_rebuild_bundle", f"rc={proc.returncode} stderr={(proc.stderr or '')[-180:]}")
             return ""
@@ -621,19 +706,22 @@ def _infer_session_project_tokens(
     conv_id: str, ws_name: str, latest_req_text: str = "", checkpoint_text: str = ""
 ) -> list[str]:
     tokens: list[str] = []
-    generic = {"shared_workspace", "no-workspace", "workspace", "antigravity", "scripts", "src", "docs", "tests", "tmp", "main", "master", "default", "config"}
+    generic = {"shared_workspace", "shared-workspace", "no-workspace", "workspace", "antigravity", "scripts", "src", "docs", "tests", "tmp", "main", "master", "default", "config", "repos", "worktrees"}
 
     def _add(tok: str) -> None:
         t = tok.strip().lower()
         if len(t) >= 3 and t not in generic and t not in tokens:
             tokens.append(t)
 
+    if ws_name and ws_name.strip().lower() not in generic:
+        _add(ws_name)
+
     paths_seen: list[str] = []
     try:
         con_ec = epoch_continuity._connect()
         try:
             for item_key, summary in con_ec.execute(
-                "SELECT item_key, summary FROM working_surface WHERE session_id = ? ORDER BY updated_at DESC LIMIT 20",
+                "SELECT item_key, summary FROM working_surface WHERE session_id = ? AND kind = 'file' ORDER BY updated_at DESC LIMIT 20",
                 (conv_id,),
             ).fetchall():
                 if item_key:
@@ -642,11 +730,11 @@ def _infer_session_project_tokens(
                     paths_seen.append(str(summary))
         finally:
             con_ec.close()
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_continuity_hook] _infer_session_project_tokens: {type(_exc).__name__}: {_exc}\n")
 
     for p in paths_seen:
-        for pat in (r"/repos/([a-zA-Z0-9._-]+)/", r"/Workspace/([A-Za-z0-9._-]+)/", r"/plugins/([a-zA-Z0-9._-]+)/"):
+        for pat in (r"/repos/([a-zA-Z0-9._-]+)/", r"/worktrees/([a-zA-Z0-9._-]+)/", r"/Workspace/([A-Za-z0-9._-]+)/", r"/plugins/([a-zA-Z0-9._-]+)/"):
             m = re.search(pat, p)
             if m:
                 slug = m.group(1).lower()
@@ -654,19 +742,20 @@ def _infer_session_project_tokens(
                 if "-" in slug and len(slug.split("-", 1)[0]) >= 4:
                     _add(slug.split("-", 1)[0])
 
-    own_text = f"{latest_req_text[:800]} {checkpoint_text[:500]}".lower()
-    for canonical, cues in (
-        ("example-app", ("example-project", "canvas-app", "example-app")),
-        ("epoch-seal", ("epochseal", "epoch-seal", "snapcompact")),
-        ("container-testing", ("container-testing", "sttgf", "agy-container-test")),
-        ("ag-setup", ("ag-setup", "antigravity setup", "ag setup")),
-        ("ars-umbris", ("ars umbris", "arsumbris", "au-engine")),
-        ("tencentdb", ("tencentdb", "memorypanel", "tdai-memory")),
-    ):
-        if any(c in own_text for c in cues):
-            _add(canonical)
-    if ws_name and ws_name.strip().lower() not in generic:
-        _add(ws_name)
+    # ES-BUG-06: Only guess project tokens from prompt prose when concrete repo/working_surface tokens are absent.
+    # Prevents mentioning "other-project" inside an epoch-seal audit prompt from pulling other-project Threads / L1 facts!
+    if not tokens:
+        own_text = f"{latest_req_text[:800]} {checkpoint_text[:500]}".lower()
+        for canonical, cues in (
+            
+            ("epoch-seal", ("epochseal", "epoch-seal", "snapcompact")),
+            ("container-testing", ("container-testing", "sttgf", "agy-container-test")),
+            ("ag-setup", ("ag-setup", "antigravity setup", "ag setup")),
+            ("ars-umbris", ("ars umbris", "arsumbris", "au-engine")),
+            ("tencentdb", ("tencentdb", "memorypanel", "tdai-memory")),
+        ):
+            if any(c in own_text for c in cues):
+                _add(canonical)
     return tokens[:8]
 
 
@@ -677,10 +766,20 @@ def _build_snapcompact_bundle(
     entry: dict[str, Any],
     transcript_path: str = "",
     worktree: str = "",
+    *,
+    pretool_wakeup: bool = False,
 ) -> str:
     compactions = telemetry["compactions"]
     pct = telemetry["usage_pct"]
     wakeup_tool_offset = int(telemetry.get("tool_calls_since_compaction", 0))
+    # ES-BUG-03: PreToolUse runs BEFORE the Turn-0 tool executes, even though the Turn-0 PLANNER_RESPONSE
+    # already wrote `tool_calls` into transcript.jsonl. If zero tools actually completed yet, offset is 0!
+    if (
+        pretool_wakeup
+        and int(telemetry.get("planner_responses_since_compaction", 0)) <= 1
+        and int(telemetry.get("completed_tool_steps_since_compaction", 0)) == 0
+    ):
+        wakeup_tool_offset = 0
     delay_tag = f" | turn_delay_tools={wakeup_tool_offset}" if wakeup_tool_offset > 0 else ""
     header = f"[SNAPCOMPACT WAKEUP | compaction=#{compactions} | active={pct}% | conv={conv_id[:8]}{delay_tag}]"
     slot_sections: dict[str, str] = {}
@@ -779,15 +878,11 @@ def _build_snapcompact_bundle(
                 "1) VERBATIM OPERATOR QUEUE (GROUND TRUTH X — EXECUTE ACTIVE TURN; AUDIT PRIOR ONLY IF UNCLOSED):\n"
                 + "\n".join(rlines)[:4750]
             )
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_continuity_hook] _build_snapcompact_bundle: {type(_exc).__name__}: {_exc}\n")
 
     if pins_block:
         slot_sections["pins"] = "1b) STANDING P-PINS & K-POINTERS (SQLite WAL — TTL=inf until resolved):\n" + pins_block
-    if surface_block:
-        slot_sections["surface"] = "1c) WORKING SURFACE (auto-captured files/runs/subagents):\n" + surface_block
-    if hot_l1_block:
-        slot_sections["hot_l1"] = "1d) HOT EXTERNAL CONTEXT WINDOW (EpochSeal L1_HOT / L2 GC):\n" + hot_l1_block
     if semantica_block:
         slot_sections["semantica"] = semantica_block
 
@@ -813,7 +908,8 @@ def _build_snapcompact_bundle(
         try:
             d = datetime.fromisoformat(raw_s.replace("Z", "+00:00"))
             return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
-        except Exception:
+        except Exception as _exc:
+            sys.stderr.write(f"[epochseal_continuity_hook] _parse_iso: {type(_exc).__name__}: {_exc}\n")
             return None
 
     best_tdai_ck = None
@@ -824,8 +920,8 @@ def _build_snapcompact_bundle(
             best_tdai_ck = cks[0]
             ck_ts_iso = str(best_tdai_ck.get("timestamp") or "")
             best_tdai_dt = _parse_iso(ck_ts_iso)
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_continuity_hook] _build_snapcompact_bundle: {type(_exc).__name__}: {_exc}\n")
 
     card_dt = _parse_iso(card_ts_iso)
     use_wal_card = bool(
@@ -838,26 +934,25 @@ def _build_snapcompact_bundle(
         rt = latest_card.get("runtime_state") if isinstance(latest_card.get("runtime_state"), dict) else {}
         c_dirty = rt.get("dirty_files") if isinstance(rt.get("dirty_files"), list) else []
         wal_txt = (
-            f"SEAL_ID: {latest_card.get('seal_id', '?')} | EPOCH: {latest_card.get('epoch_num', '?')} | TIMESTAMP: {card_ts_iso}\n"
-            f"PRE_TOKENS: {latest_card.get('pre_tokens', 0)} | GIT_HEAD: {rt.get('git_head', 'n/a')} | "
-            f"DIRTY_FILES: {', '.join(str(x) for x in c_dirty[:8]) or 'none'}"
+            f"SEAL_ID={latest_card.get('seal_id', '?')} | ep={latest_card.get('epoch_num', '?')} | "
+            f"pre_tok={latest_card.get('pre_tokens', 0)} | git={rt.get('git_head', 'n/a')} | dirty={len(c_dirty)}"
         )
-        slot_sections["checkpoint"] = "2) LATEST CHECKPOINT (SQLite WAL EpochSealCard):\n" + wal_txt[:1200] + ck_extra
+        slot_sections["checkpoint"] = "2) LATEST CHECKPOINT (SQLite WAL EpochSealCard): " + wal_txt[:240]
     elif best_tdai_ck is not None:
         ck_ref = str(best_tdai_ck.get("id") or "tdai-latest")
-        slot_sections["checkpoint"] = "2) LATEST CHECKPOINT (TencentDB):\n" + bridge.redact(str(best_tdai_ck.get("content", "")))[:1250] + ck_extra
+        slot_sections["checkpoint"] = "2) SEAL HEADER (TencentDB): " + bridge.redact(str(best_tdai_ck.get("content", "")))[:220]
     else:
-        slot_sections["checkpoint"] = "2) LATEST CHECKPOINT: none found yet — call `tdai_checkpoint` at next milestone." + ck_extra
+        slot_sections["checkpoint"] = "2) SEAL HEADER: initial epoch" + ck_extra
 
-    # 2b. MiMo-Code Memory OS rebuild-bundle (v6.2.2: checkpoint-first proportional packing inside 1520B; zero [:1600] amputation)
+    # 2b. MiMo-Code Memory OS rebuild-bundle (v6.3: FULL 9,500 B budget calling real session/checkpoint.ts::renderRebuildContext!)
     try:
         proj_slug = epoch_continuity.canonical_project_slug(ws_name)
         dom_slug = bridge.read_domain_anchor_ro(conv_id, proj_slug, worktree)
         mimo_bundle = _fetch_mimocode_rebuild_bundle(
-            conv_id, proj_slug, max_bytes=1520, domain_slug=dom_slug, worktree=worktree
+            conv_id, proj_slug, max_bytes=9500, domain_slug=dom_slug, worktree=worktree
         )
         if mimo_bundle:
-            slot_sections["mimocode_bundle"] = "2b) MIMOCODE MEMORY BUNDLE (checkpoint/MEMORY/inbox):\n" + mimo_bundle
+            slot_sections["mimocode_bundle"] = "2b) MIMOCODE MEMORY BUNDLE (checkpoint/MEMORY/tasks/notes):\n" + mimo_bundle
     except Exception as exc:
         bridge.log_hook_error("PreInvocation", "epochseal.mimocode_rebuild_bundle", exc)
 
@@ -871,32 +966,33 @@ def _build_snapcompact_bundle(
             int(telemetry.get("active_window_est_tokens", 0)),
         )
         epoch_continuity.record_epoch(conv_id, compactions, pre_tokens=recorded_pre_tokens, checkpoint_ref=ck_ref, k_pointer_ref=f"tdai://{ck_ref}" if ck_ref else "")
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_continuity_hook] _build_snapcompact_bundle: {type(_exc).__name__}: {_exc}\n")
 
-    # 3. Task-relevant L1 atomic facts via stdlib HTTP bridge
+    # 3. Task-relevant L1 atomic facts via stdlib HTTP bridge (ES-BUG-06: own-session first, zero foreign-session bleed)
     proj_tokens = _infer_session_project_tokens(conv_id, ws_name, latest_req_text, slot_sections.get("checkpoint", ""))[:3]
     try:
         q_l1 = f"{' '.join(proj_tokens[:2])} {latest_req_text[:240]}".strip() or ws_name or "engineering architecture"
         l1_items = bridge.recall_layers(q_l1, layers=("l1",), limit=10, timeout=2.5).get("l1") or []
-        filtered_l1: list[str] = []
+        own_l1: list[str] = []
+        proj_l1: list[str] = []
+        foreign_sess_re = re.compile(r"\bin\s+the\s+[a-z0-9_-]{3,}\s+session\b", re.I)
         for it in l1_items:
             txt_raw = bridge.redact(str(it.get("content") or it.get("text") or "")).replace("\n", " ").strip()
             if not txt_raw:
                 continue
             it_sid = str(it.get("session_id") or "")
-            if proj_tokens:
-                if it_sid != conv_id and not any(tk in txt_raw.lower() for tk in proj_tokens):
-                    continue
-            elif it_sid != conv_id:
-                continue
-            filtered_l1.append(f"- [{it.get('type', 'fact')}] {_trim_word_boundary(txt_raw, 180)}")
-            if len(filtered_l1) >= 5:
-                break
+            line = f"- [{it.get('type', 'fact')}] {_trim_word_boundary(txt_raw, 180)}"
+            if it_sid == conv_id:
+                own_l1.append(line)
+            elif proj_tokens and not foreign_sess_re.search(txt_raw):
+                if any(tk in txt_raw.lower() for tk in proj_tokens):
+                    proj_l1.append(line)
+        filtered_l1 = (own_l1 + proj_l1)[:5]
         if filtered_l1:
             slot_sections["l1_facts"] = "3) ACTIVE TASK L1 ATOMIC FACTS (TencentDB HTTP):\n" + "\n".join(filtered_l1)
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_continuity_hook] _build_snapcompact_bundle: {type(_exc).__name__}: {_exc}\n")
 
     # 4. Latest Threads delta (read-only)
     try:
@@ -929,8 +1025,8 @@ def _build_snapcompact_bundle(
             latest_prompt_truncated_untracked=latest_prompt_truncated_untracked,
             wakeup_tool_offset=wakeup_tool_offset, require_prior_seal=(compactions > 0),
         )
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_continuity_hook] _build_snapcompact_bundle: {type(_exc).__name__}: {_exc}\n")
     return final_bundle
 
 
@@ -1061,8 +1157,8 @@ def _harvest_staged_deltas_batch(
                     try:
                         epoch_continuity.register_pointer(conv_id, "semantica", ref_uri[:120], summ[:120], epoch_num, verified_ok=True)
                         promoted_cnt += 1
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        sys.stderr.write(f"[epochseal_continuity_hook] _harvest_staged_deltas_batch: {type(_exc).__name__}: {_exc}\n")
         epoch_continuity.mark_deltas_prefiltered(conv_id, [], [d["id"] for d in sem_deltas])
     if not other_deltas:
         return promoted_cnt
@@ -1098,7 +1194,7 @@ def _harvest_staged_deltas_batch(
 
     # D-H5: Micro-batch Stage-1 :8090 into <=4 candidates per request with 6.0s timeout so
     # >=6 parallel tool calls NEVER trigger SYSTEMONE_PREFILTER_DEGRADED timeouts!
-    min_p = float(os.environ.get("AGY_STAGE1_PREFILTER_MIN_P", "0.62"))
+    min_p = float(os.environ.get("AGY_STAGE1_PREFILTER_MIN_P", "0.55"))
     stage1_chunk_size = max(1, min(int(os.environ.get("AGY_STAGE1_BATCH_SIZE", "4")), 6))
     stage1_timeout = float(os.environ.get("AGY_STAGE1_TIMEOUT_SEC", "6.0"))
     kept: list[tuple[dict[str, Any], float]] = []
@@ -1230,24 +1326,32 @@ def _extract_subagent_task_binding(transcript_path: str) -> tuple[str, str]:
                 raw = fh.readline()
                 if not raw:
                     break
-                if '"PLANNER_RESPONSE"' in raw or '"USER_INPUT"' in raw:
+                if '"PLANNER_RESPONSE"' in raw:
                     break
-                if not found_tid and "EPOCH_TASK_ID=" in raw:
-                    m_tid = re.search(r"\bEPOCH_TASK_ID=([A-Za-z0-9._-]{2,48})\b", raw)
+                scan_text = raw.replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t")
+                if raw.lstrip().startswith("{"):
+                    try:
+                        obj = json.loads(raw)
+                        if isinstance(obj, dict) and isinstance(obj.get("content"), str):
+                            scan_text = obj["content"]
+                    except json.JSONDecodeError as _jerr:
+                        sys.stderr.write(f"[epochseal_continuity_hook] _extract_subagent_task_binding json: {_jerr}\n")
+                if not found_tid and "EPOCH_TASK_ID=" in scan_text:
+                    m_tid = re.search(r"(?<![A-Za-z0-9_])EPOCH_TASK_ID=([A-Za-z0-9._-]{2,48})(?=$|[\s\"'\\,;\)\]])", scan_text)
                     if m_tid:
                         found_tid = m_tid.group(1)
                 if not found_parent:
-                    m_pc = re.search(r"\bEPOCH_PARENT_CONV=([A-Za-z0-9._-]{6,64})\b", raw)
+                    m_pc = re.search(r"(?<![A-Za-z0-9_])EPOCH_PARENT_CONV=([A-Za-z0-9._-]{6,64})(?=$|[\s\"'\\,;\)\]])", scan_text)
                     if m_pc:
                         found_parent = m_pc.group(1)
                     else:
-                        m_snd = re.search(r"\bsender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b", raw)
+                        m_snd = re.search(r"\bsender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b", scan_text)
                         if m_snd:
                             found_parent = m_snd.group(1)
                 if found_tid and found_parent:
                     break
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_continuity_hook] _extract_subagent_task_binding: {type(_exc).__name__}: {_exc}\n")
     return found_tid, found_parent
 
 
@@ -1263,6 +1367,8 @@ def _extract_shell_mutating_targets(cmd_str: str, conv_id: str = "") -> list[str
         and "durable-facts" not in cmd_str
         and "checkpoint.md" not in cmd_str
         and ".raw-extract-trace" not in cmd_str
+        and "notes.md" not in cmd_str
+        and "progress.md" not in cmd_str
         and md_root_s not in cmd_str
     ):
         return []
@@ -1312,6 +1418,8 @@ def _extract_shell_mutating_targets(cmd_str: str, conv_id: str = "") -> list[str
             or "durable-facts" in raw_sub
             or "checkpoint.md" in raw_sub
             or ".raw-extract-trace" in raw_sub
+            or "notes.md" in raw_sub
+            or "progress.md" in raw_sub
             or md_root_s in raw_sub
         )
         if not mentions_protected:
@@ -1331,6 +1439,16 @@ def _extract_shell_mutating_targets(cmd_str: str, conv_id: str = "") -> list[str
             ):
                 has_redir_to_protected = True
                 found.append(rtok)
+        # SW-5: Pure read-only inspection commands (rg, grep, cat, ls, head, tail, wc, stat, find, git status/diff/log/grep,
+        # sqlite3 -readonly) with 0 shell redirect writes NEVER mutate protected files — eliminate RO false positives!
+        ro_head_m = re.match(
+            r"^\s*(?:env\s+[A-Z0-9_]+=\S+\s+)*(?:rg|ripgrep|grep|egrep|fgrep|cat|ls|head|tail|wc|stat|file|du|df|less|more|diff|strings|sha256sum|md5sum)\b",
+            cleaned,
+        )
+        ro_git_m = re.match(r"^\s*git\s+(?:-C\s+\S+\s+)?(?:status|diff|log|show|grep|ls-files|rev-parse)\b", cleaned)
+        ro_sqlite_m = re.match(r"^\s*sqlite3\b[^\n]*-readonly\b", cleaned)
+        if (ro_head_m or ro_git_m or ro_sqlite_m) and not has_redir_to_protected:
+            continue
         has_symlink = bool(_SHELL_SYMLINK_CMD_RE.search(cleaned))
         has_mutator = bool(_SHELL_MUTATOR_CMD_RE.search(cleaned) or _SHELL_SQLITE_WRITE_RE.search(cleaned) or has_symlink)
         if not has_mutator and not has_redir_to_protected:
@@ -1415,7 +1533,8 @@ def _check_mimo_memory_path_guard(payload: dict[str, Any], target_paths: list[st
             rp = Path(os.path.realpath(str(exp)))
             if rp == md_root or md_root in rp.parents:
                 matched.append(str(rp))
-        except Exception:
+        except Exception as _exc:
+            sys.stderr.write(f"[epochseal_continuity_hook] _check_mimo_memory_path_guard: {type(_exc).__name__}: {_exc}\n")
             continue
     if not matched:
         return None
@@ -1454,8 +1573,8 @@ def _maybe_turn0_pretool_wakeup(payload: dict[str, Any]) -> dict[str, Any] | Non
     conv_id = str(payload.get("conversationId") or "").strip()
     if not conv_id:
         return None
-    sentinel = _get_turn0_sentinel_entry(conv_id)
-    if sentinel is None:
+    # Fast-path unlocked probe avoids transcript scan when no sentinel exists
+    if _get_turn0_sentinel_entry(conv_id) is None:
         return None
     tp = _resolve_transcript_path(payload)
     if not tp or ctx_tel.is_subagent_transcript(tp):
@@ -1463,35 +1582,94 @@ def _maybe_turn0_pretool_wakeup(payload: dict[str, Any]) -> dict[str, Any] | Non
     telemetry = ctx_tel.analyze_transcript(tp)
     compactions = int(telemetry.get("compactions", 0))
     cur_tok = int(telemetry.get("active_window_est_tokens", 0))
-    force_wakeup = bool(sentinel.get("force_wakeup", False))
+    cur_planner_step = int(telemetry.get("latest_planner_step_index", 0))
+    cur_batch_tools = int(telemetry.get("latest_planner_tool_count", 0))
 
-    def _claim(entry: dict[str, Any], _existed: bool) -> tuple[bool, dict[str, Any]]:
+    # C1-V624-01 + ES-BUG-03: Execute sentinel re-read, sibling batch hold check, compaction claim,
+    # and turn0_pending transition atomically inside ONE _state_lock() critical section so concurrent
+    # parallel Turn-0 PreToolUse processes can NEVER race past sibling hold!
+    def _atomic_turn0_transition(entry: dict[str, Any], _existed: bool) -> tuple[str, dict[str, Any]]:
+        now = time.time()
+        sdata = _load_turn0_sentinel_map()
+        ent = sdata.get(conv_id)
+        if not isinstance(ent, dict):
+            return "none", {}
+        if ent.get("delivered"):
+            delivered_at = float(ent.get("delivered_at") or 0.0)
+            batch_step = int(ent.get("batch_step") or 0)
+            rem = int(ent.get("remaining_siblings") or 0)
+            ep_held = int(ent.get("epoch") or 0)
+            same_batch = (
+                rem > 0
+                and (now - delivered_at) <= 10.0
+                and compactions == ep_held
+                and (batch_step == 0 or cur_planner_step == batch_step)
+            )
+            if not same_batch:
+                sdata.pop(conv_id, None)
+                _save_turn0_sentinel_map(sdata)
+                return "none", {}
+            rem -= 1
+            if rem <= 0:
+                sdata.pop(conv_id, None)
+            else:
+                ent["remaining_siblings"] = rem
+                sdata[conv_id] = ent
+            _save_turn0_sentinel_map(sdata)
+            return "hold_deny", {}
+
+        force_wakeup = bool(ent.get("force_wakeup", False))
         prev_c = int(entry.get("compactions", 0))
         prev_peak = int(entry.get("peak_pre_tokens", 0))
-        token_drop = prev_peak >= 180_000 and cur_tok > 0 and cur_tok < int(prev_peak * 0.45) and int(entry.get("last_drop_wakeup_peak", 0)) != prev_peak
+        token_drop = (
+            prev_peak >= 180_000
+            and cur_tok > 0
+            and cur_tok < int(prev_peak * 0.45)
+            and int(entry.get("last_drop_wakeup_peak", 0)) != prev_peak
+        )
         if not (compactions > prev_c or token_drop or force_wakeup):
-            return False, {}
-        entry["compactions"] = max(compactions, prev_c)
+            return "none", {}
+        eff_ep = max(compactions, prev_c)
+        entry["compactions"] = eff_ep
         if prev_peak > 0:
             entry["last_pre_compaction_peak"] = prev_peak
         if token_drop:
             entry["last_drop_wakeup_peak"] = prev_peak
             entry["peak_pre_tokens"] = cur_tok
         entry["needs_turn1_behavior_audit"] = True
-        entry["turn1_audit_epoch"] = max(compactions, prev_c)
+        entry["turn1_audit_epoch"] = eff_ep
         entry["force_wakeup_audit"] = bool(force_wakeup)
         entry["pre_warn_compaction"] = -1
-        return True, dict(entry)
 
-    fired, meta = _update_conv_state(conv_id, _claim)
-    if not fired:
+        if cur_batch_tools > 1:
+            sdata[conv_id] = {
+                "epoch": eff_ep,
+                "delivered": True,
+                "delivered_at": now,
+                "batch_step": int(cur_planner_step),
+                "remaining_siblings": min(cur_batch_tools - 1, 12),
+            }
+        else:
+            sdata.pop(conv_id, None)
+        _save_turn0_sentinel_map(sdata)
+        return "wakeup_deny", dict(entry)
+
+    action, meta = _update_conv_state(conv_id, _atomic_turn0_transition)
+    if action == "hold_deny":
+        return {
+            "decision": "deny",
+            "reason": (
+                "[TURN-0 SNAPCOMPACT WAKEUP — SIBLING PARALLEL TOOL HELD] "
+                "Read the Turn-0 SnapCompact Wakeup delivered on the sibling tool in this batch, then retry on Turn 1."
+            ),
+        }
+    if action != "wakeup_deny":
         return None
-    _clear_turn0_sentinel(conv_id)
     _disarm_intercom_grants_on_compaction(conv_id)
     ws_ctx = _workspace_git_context(payload)
     ws_name = ws_ctx.get("workspace", "")
     msg = _build_snapcompact_bundle(
-        conv_id, ws_name, telemetry, meta, transcript_path=tp, worktree=ws_ctx.get("cwd") or ""
+        conv_id, ws_name, telemetry, meta, transcript_path=tp, worktree=ws_ctx.get("cwd") or "", pretool_wakeup=True
     )
     return {"decision": "deny", "reason": "[TURN-0 SNAPCOMPACT WAKEUP — ONE-SHOT RE-ANCHOR; RETRY TOOL IMMEDIATELY]\n" + msg}
 
@@ -1502,15 +1680,63 @@ def handle_session_start(payload: dict[str, Any]) -> dict[str, Any]:
     if payload.get("parentConversationId") or payload.get("taskId") or payload.get("isSubagent"):
         return {}
     tp = _resolve_transcript_path(payload)
-    if conv_id and (not tp or not ctx_tel.is_subagent_transcript(tp)):
+    if not conv_id or (tp and ctx_tel.is_subagent_transcript(tp)):
+        return {}
+
+    try:
+        ceiling, _src = ctx_tel.resolve_effective_compact_tokens(transcript_path=tp or None, session_id=conv_id)
+        epoch_continuity.upsert_epoch_fsm_state(
+            conv_id, epoch_num=0, fsm_state="CRUISING", effective_ceiling=ceiling, last_active_tokens=0
+        )
+    except Exception as exc:
+        bridge.log_hook_error("SessionStart", "epochseal.fsm_boot", exc)
+
+    # Bootstrap MiMo-Code templates (checkpoint.md, MEMORY.md, notes.md) & inject <=3.5 KiB MEMORY + notes anchor
+    ws_ctx = _workspace_git_context(payload, include_git_status=False)
+    proj_slug = epoch_continuity.canonical_project_slug(ws_ctx.get("workspace") or "default")
+    md_root = _epoch_markdown_root()
+    cli = _resolve_epoch_memory_cli()
+    bun_bin = shutil.which("bun") or (
+        str(Path.home() / ".bun/bin/bun") if (Path.home() / ".bun/bin/bun").is_file() else ""
+    )
+    mem_file = md_root / "projects" / proj_slug / "MEMORY.md"
+    notes_file = md_root / "sessions" / conv_id / "notes.md"
+    if cli and bun_bin:
         try:
-            ceiling, _src = ctx_tel.resolve_effective_compact_tokens(transcript_path=tp or None, session_id=conv_id)
-            epoch_continuity.upsert_epoch_fsm_state(
-                conv_id, epoch_num=0, fsm_state="CRUISING", effective_ceiling=ceiling, last_active_tokens=0
+            proc = subprocess.run(
+                [bun_bin, str(cli), "ensure-templates", "--conv", conv_id, "--project", proj_slug, "--root", str(md_root)],
+                capture_output=True,
+                text=True,
+                timeout=4.0,
             )
+            if proc.returncode == 0 and (proc.stdout or "").strip():
+                boot = json.loads(proc.stdout.strip().splitlines()[-1])
+                if boot.get("memoryFile"):
+                    mem_file = Path(str(boot["memoryFile"]))
+                if boot.get("notesFile"):
+                    notes_file = Path(str(boot["notesFile"]))
         except Exception as exc:
-            bridge.log_hook_error("SessionStart", "epochseal.fsm_boot", exc)
-    return {}
+            bridge.log_hook_error("SessionStart", "epochseal.ensure_templates", exc)
+
+    mem_excerpt = ""
+    if mem_file.is_file():
+        try:
+            raw_mem = mem_file.read_text(encoding="utf-8", errors="replace").strip()
+            if raw_mem:
+                mem_excerpt = raw_mem[:2400]
+        except OSError as exc:
+            bridge.log_hook_error("SessionStart", "epochseal.read_project_memory", exc)
+
+    boot_lines = [
+        f"[EPOCHSEAL v6.3 SESSION MEMORY BOOTSTRAP | project={proj_slug}]",
+        f"- SESSION_NOTES: {notes_file} (append durable observations mid-session via `epoch_memory_note`)",
+        f"- PROJECT_MEMORY: {mem_file}",
+    ]
+    if mem_excerpt:
+        boot_lines.append("")
+        boot_lines.append(mem_excerpt)
+    boot_msg = "\n".join(boot_lines)[:3500]
+    return {"injectSteps": [{"systemMessage": {"systemMessage": boot_msg}}]}
 
 
 def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
@@ -1586,8 +1812,8 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
             sealed = epoch_continuity.backfill_session_pins(conv_id, tp, compactions)
             hot_gc.run_gc_tick(conv_id, compactions)
             epoch_continuity.record_epoch(conv_id, compactions, pre_tokens=cur_active_tok)
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[epochseal_continuity_hook] handle_pre_invocation: {type(_exc).__name__}: {_exc}\n")
         _arm_turn0_sentinel(conv_id, compactions)
         tok_k = int(round(cur_active_tok / 1000.0))
         ceil_k = int(round(eff_tokens / 1000.0))
@@ -1605,8 +1831,8 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
             ref = epoch_continuity.render_mid_epoch_pin_refresh(conv_id, compactions, max_chars=1100)
             if ref:
                 return {"injectSteps": [{"systemMessage": {"systemMessage": ref}}]}
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[epochseal_continuity_hook] handle_pre_invocation: {type(_exc).__name__}: {_exc}\n")
     return {}
 
 
@@ -1627,6 +1853,94 @@ def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
     guard_resp = _check_mimo_memory_path_guard(payload, targets)
     if guard_resp is not None:
         return guard_resp
+
+    # 2b. MiMo-Code subagent task contract on write-capable invoke_subagent (single Prompt OR Subagents[] batch)
+    if tool_name == "invoke_subagent":
+        conv_id = str(payload.get("conversationId") or "").strip()
+        cli = _resolve_epoch_memory_cli()
+        bun_bin = shutil.which("bun") or (
+            str(Path.home() / ".bun/bin/bun") if (Path.home() / ".bun/bin/bun").is_file() else ""
+        )
+        if conv_id and cli and bun_bin:
+            def _mint_subagent_contract(role_summary: str, proj_slug: str) -> str:
+                proc = subprocess.run(
+                    [
+                        bun_bin,
+                        str(cli),
+                        "register-task",
+                        "--conv", conv_id,
+                        "--project", proj_slug,
+                        "--summary", role_summary[:160],
+                        "--root", str(_epoch_markdown_root()),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=4.0,
+                )
+                if proc.returncode == 0 and (proc.stdout or "").strip():
+                    reg = json.loads(proc.stdout.strip().splitlines()[-1])
+                    tid = str(reg.get("taskId") or "").strip()
+                    prog_path = str(reg.get("progressPath") or "").strip()
+                    actor_clause = str(reg.get("actorClause") or "").strip()
+                    if tid and prog_path:
+                        return (
+                            f"\n\n{actor_clause}\n"
+                            f"EPOCH_TASK_ID={tid}\n"
+                            f"EPOCH_PARENT_CONV={conv_id}\n"
+                            f"PROGRESS_PATH={prog_path}\n"
+                            f"Before finishing, write your 5-section progress journal (§1..§5) via "
+                            f"`epoch_task_progress(task_id=\"{tid}\", ...)` or `write_file(\"{prog_path}\")`."
+                        )
+                return ""
+
+            subagents_list = args.get("Subagents") or args.get("subagents")
+            if isinstance(subagents_list, list) and subagents_list:
+                try:
+                    ws_ctx = _workspace_git_context(payload, include_git_status=False)
+                    proj_slug = epoch_continuity.canonical_project_slug(ws_ctx.get("workspace") or "default")
+                    patched_list: list[Any] = []
+                    any_patched = False
+                    for item in subagents_list:
+                        if not isinstance(item, dict):
+                            patched_list.append(item)
+                            continue
+                        it_copy = dict(item)
+                        tname_i = str(it_copy.get("TypeName") or it_copy.get("type_name") or "").strip().lower()
+                        pkey = "Prompt" if "Prompt" in it_copy else "prompt"
+                        ptxt = str(it_copy.get(pkey) or "")
+                        if (
+                            ptxt
+                            and tname_i not in ("research", "browser", "image-generator")
+                            and "EPOCH_TASK_ID=" not in ptxt
+                        ):
+                            role_i = str(it_copy.get("Role") or it_copy.get("role") or "Delegated subagent task")
+                            cblock = _mint_subagent_contract(role_i, proj_slug)
+                            if cblock:
+                                it_copy[pkey] = ptxt + cblock
+                                any_patched = True
+                        patched_list.append(it_copy)
+                    if any_patched:
+                        out_key = "Subagents" if "Subagents" in args else "subagents"
+                        return {"decision": "allow", "overwrite": {out_key: patched_list}}
+                except Exception as exc:
+                    bridge.log_hook_error("PreToolUse", "epochseal.invoke_subagent_batch_contract", exc)
+            else:
+                type_name = str(args.get("TypeName") or args.get("type_name") or "").strip().lower()
+                prompt_text = str(args.get("Prompt") or args.get("prompt") or "")
+                if (
+                    prompt_text
+                    and type_name not in ("research", "browser", "image-generator")
+                    and "EPOCH_TASK_ID=" not in prompt_text
+                ):
+                    try:
+                        ws_ctx = _workspace_git_context(payload, include_git_status=False)
+                        proj_slug = epoch_continuity.canonical_project_slug(ws_ctx.get("workspace") or "default")
+                        role_summary = str(args.get("Role") or args.get("role") or "Delegated subagent task")
+                        contract_block = _mint_subagent_contract(role_summary, proj_slug)
+                        if contract_block:
+                            return {"decision": "allow", "overwrite": {"Prompt": prompt_text + contract_block}}
+                    except Exception as exc:
+                        bridge.log_hook_error("PreToolUse", "epochseal.invoke_subagent_contract", exc)
 
     # 3. EpochSeal v7.0 T3a: Auto-stamp session_id onto semantica_* (V7 feature — strictly benched OFF in Pure V6)
     if epoch_continuity.is_semantica_v7_enabled():
@@ -1665,13 +1979,25 @@ def handle_post_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
     tool_name = str(tool_call.get("name") or "unknown")
     args = tool_call.get("args") or {}
 
-    # O(1) epoch lookup from epoch_fsm_state (avoids O(N) full transcript scans on <35ms PostToolUse hot path)
+    # O(1) epoch lookup from epoch_fsm_state (avoids O(N) full transcript scans on <35ms PostToolUse hot path!)
     fsm_row = epoch_continuity.get_epoch_fsm_state(conv_id)
     if fsm_row is not None:
         ep = int(fsm_row.get("epoch_num", 0))
     else:
-        tel = ctx_tel.analyze_transcript(tp) if tp else {}
-        ep = int(tel.get("compactions", 0))
+        ep = 0
+        if tp:
+            try:
+                if Path(tp).stat().st_size <= 2_000_000:
+                    tel = ctx_tel.analyze_transcript(tp)
+                    ep = int(tel.get("compactions", 0))
+            except OSError as _exc:
+                sys.stderr.write(f"[epochseal_continuity_hook] handle_post_tool_use stat: {_exc}\n")
+        try:
+            epoch_continuity.upsert_epoch_fsm_state(
+                conv_id, epoch_num=ep, fsm_state="CRUISING", effective_ceiling=512_000, last_active_tokens=0
+            )
+        except Exception as _exc:
+            sys.stderr.write(f"[epochseal_continuity_hook] handle_post_tool_use fsm seed: {_exc}\n")
 
     # 1. Working surface & <35ms 0-HTTP delta_staging_ring (with compact tool outcome capture)
     try:
@@ -1712,8 +2038,8 @@ def handle_post_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
                 if q_txt:
                     try:
                         hot_gc.record_recall_hit(conv_id, q_txt, ep)
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        sys.stderr.write(f"[epochseal_continuity_hook] handle_post_tool_use: {type(_exc).__name__}: {_exc}\n")
             elif sub == "tdai_checkpoint":
                 obj = str(targs.get("objective") or "").strip()
                 if obj:
@@ -1724,8 +2050,8 @@ def handle_post_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
                             modified_files=str(targs.get("modified_files") or ""),
                             open_bugs=str(targs.get("open_bugs") or ""), checkpoint_ref=f"checkpoint:{ts}",
                         )
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        sys.stderr.write(f"[epochseal_continuity_hook] handle_post_tool_use: {type(_exc).__name__}: {_exc}\n")
             elif sub == "tdai_store_fact":
                 body = str(targs.get("text") or "").strip()
                 if body:
@@ -1738,8 +2064,8 @@ def handle_post_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
                             topic_key=(tags.split(",")[0].strip() if tags else (title or "fact")),
                             weight_class="fact", tdai_ref=f"fact:{ts}",
                         )
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        sys.stderr.write(f"[epochseal_continuity_hook] handle_post_tool_use: {type(_exc).__name__}: {_exc}\n")
     return {}
 
 
@@ -1757,6 +2083,7 @@ def handle_post_invocation(payload: dict[str, Any]) -> dict[str, Any]:
     turns = int(tel.get("user_turns_since_compaction", 0))
     tools = int(tel.get("tool_calls_since_compaction", 0))
     total_steps = int(tel.get("total_steps", 0))
+    real_step = max(int(tel.get("max_step_index", 0)), total_steps)
 
     def _step(entry: dict[str, Any], _existed: bool) -> tuple[str, str, bool]:
         same_ep = int(entry.get("last_rolling_epoch", -1)) == ep
@@ -1802,20 +2129,22 @@ def handle_post_invocation(payload: dict[str, Any]) -> dict[str, Any]:
     if need_t1:
         try:
             stop_auditor.run_turn1_behavioral_recall_audit(conv_id, ep, tp)
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[epochseal_continuity_hook] handle_post_invocation: {type(_exc).__name__}: {_exc}\n")
 
     if eff_pct >= 80.0 or fsm_state == "CRITICAL_SEAL":
         _arm_turn0_sentinel(conv_id, ep)
 
-    # Detached MiMo-Code checkpoint writer at 40/60/80/88%
+    # Detached MiMo-Code checkpoint writer using upstream session/prune.ts threshold ladder
+    prune_thresholds = _resolve_prune_thresholds_pct(ceiling)
+
     def _claim_mimo_thr(entry: dict[str, Any], _existed: bool) -> int:
         same_ep = int(entry.get("last_mimo_ckpt_epoch", -1)) == ep
-        prev_thr = int(entry.get("last_mimo_ckpt_thr", 0)) if same_ep else 0
-        crossed = [t for t in DETACHED_CHECKPOINT_THRESHOLDS if eff_pct >= float(t) and t > prev_thr]
+        prev_thr = float(entry.get("last_mimo_ckpt_thr", 0)) if same_ep else 0.0
+        crossed = [t for t in prune_thresholds if eff_pct >= float(t) and float(t) > prev_thr]
         if not crossed:
             return 0
-        chosen = max(crossed)
+        chosen = int(round(max(crossed)))
         entry["last_mimo_ckpt_epoch"] = ep
         entry["last_mimo_ckpt_thr"] = chosen
         return chosen
@@ -1887,12 +2216,14 @@ def handle_post_invocation(payload: dict[str, Any]) -> dict[str, Any]:
         return {}
 
     if synth_event == "VIRTUAL_PRE_COMPACT":
-        if not epoch_continuity.try_acquire_epoch_seal_slot(conv_id, ep, total_steps, min_step_gap=16):
+        if not epoch_continuity.try_acquire_epoch_seal_slot(conv_id, ep, real_step, min_step_gap=16):
             return {}
-        if not spawned_runner and epoch_continuity.get_uncurated_kept_deltas(conv_id, limit=1):
+        # ES-BUG-05: Always refresh checkpoint.md at VIRTUAL_PRE_COMPACT (even when uncurated_kept == 0)
+        # so §1/§2/§4/§5/§9 are never stale across the 88%..99% tail before compaction!
+        if not spawned_runner:
             _spawn_detached_checkpoint_writer(
                 conv_id=conv_id, transcript_path=tp, project_slug=proj_slug,
-                threshold=88, worktree=ctx.get("cwd") or "", chain_distill=True,
+                threshold=max(88, int(eff_pct)), worktree=ctx.get("cwd") or "", chain_distill=True,
             )
         reqs = ctx_tel.extract_latest_user_requests(tp, limit=4, max_chars_each=500)
         vqueue = [{"step": r.get("step"), "head": bridge.redact(r["text"])[:200], "tail": bridge.redact(r["text"])[-160:]} for r in reqs]
@@ -1905,8 +2236,8 @@ def handle_post_invocation(payload: dict[str, Any]) -> dict[str, Any]:
                 gh = subprocess.run(["git", "-C", ctx["cwd"], "rev-parse", "--short=12", "HEAD"], capture_output=True, text=True, timeout=1.5)
                 if gh.returncode == 0:
                     git_head = gh.stdout.strip()[:20]
-            except Exception:
-                pass
+            except Exception as _exc:
+                sys.stderr.write(f"[epochseal_continuity_hook] handle_post_invocation: {type(_exc).__name__}: {_exc}\n")
         ck_id = f"auto-seal-ep{ep}"
         ag = epoch_continuity.get_active_goal(conv_id)
         ag_line = f"goal={ag['goal_line'][:140]}" if (ag and ag.get("status") == "OPEN") else "goal=none"
@@ -1920,7 +2251,7 @@ def handle_post_invocation(payload: dict[str, Any]) -> dict[str, Any]:
             ck_id = str(ids[0])
         card = epoch_continuity.compile_and_store_pointer_seal_card(
             session_id=conv_id, epoch_num=ep, trigger_event="VIRTUAL_PRE_COMPACT", pre_tokens=cur_toks,
-            effective_ceiling=ceiling, verbatim_queue=vqueue, tdai_ref=ck_id, step_idx=total_steps,
+            effective_ceiling=ceiling, verbatim_queue=vqueue, tdai_ref=ck_id, step_idx=real_step,
             git_head=git_head, dirty_files=dirty_files,
             semantica_project=(ws_name if epoch_continuity.is_semantica_v7_enabled() else ""),
             lineage_sessions=epoch_continuity.resolve_fork_lineage_sessions(conv_id, tp),
@@ -1928,7 +2259,7 @@ def handle_post_invocation(payload: dict[str, Any]) -> dict[str, Any]:
         epoch_continuity.upsert_epoch_fsm_state(
             conv_id, epoch_num=ep, fsm_state="CRITICAL_SEAL", effective_ceiling=ceiling,
             peak_pre_tokens=cur_toks, last_active_tokens=cur_toks,
-            last_mpse_seal_id=card["seal_id"], last_mpse_seal_step=total_steps,
+            last_mpse_seal_id=card["seal_id"], last_mpse_seal_step=real_step,
         )
         epoch_continuity.register_pointer(conv_id, "tdai", ck_id, f"virtual-pre-compact-ep{ep}", ep, verified_ok=True)
         epoch_continuity.record_epoch(conv_id, ep, pre_tokens=cur_toks, checkpoint_ref=ck_id, k_pointer_ref=f"tdai://{ck_id}")
@@ -1940,8 +2271,8 @@ def handle_post_invocation(payload: dict[str, Any]) -> dict[str, Any]:
                     for p_it in (promo_res.get("promoted") or []):
                         if p_it.get("pointer"):
                             epoch_continuity.register_pointer(conv_id, "semantica", str(p_it["pointer"]), f"pre-compact-promote-ep{ep}", ep, verified_ok=True)
-            except Exception:
-                pass
+            except Exception as _exc:
+                sys.stderr.write(f"[epochseal_continuity_hook] handle_post_invocation: {type(_exc).__name__}: {_exc}\n")
     return {}
 
 
@@ -1968,7 +2299,7 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
                     proc = subprocess.run(
                         [bun_bin, str(cli), "check-subagent-progress", "--conv", parent_cid,
                          "--task", task_id, "--root", str(_epoch_markdown_root())],
-                        capture_output=True, text=True, timeout=4.0,
+                        capture_output=True, text=True, timeout=12.0,
                     )
                     if proc.returncode == 2:
                         def _bump(e: dict[str, Any], _ex: bool) -> int:
@@ -1978,8 +2309,8 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
                         bn = _update_conv_state(conv_id, _bump)
                         if bn <= 2:
                             return {"decision": "continue", "reason": f"SUBAGENT_PROGRESS_INCOMPLETE (task={task_id}, bounce {bn}/2): Write tasks/{task_id}/progress.md (§1..§5) before exiting."}
-                except Exception:
-                    pass
+                except Exception as exc:
+                    bridge.log_hook_error("Stop", "epochseal.check_subagent_progress", exc)
         return {"decision": "allow"}
 
     if not conv_id or not tp:
@@ -2026,8 +2357,8 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
                     for p_it in (promo_stop.get("promoted") or []):
                         if p_it.get("pointer"):
                             epoch_continuity.register_pointer(conv_id, "semantica", str(p_it["pointer"]), f"stop-promote-ep{ep_n}", ep_n, verified_ok=True)
-            except Exception:
-                pass
+            except Exception as _exc:
+                sys.stderr.write(f"[epochseal_continuity_hook] handle_stop: {type(_exc).__name__}: {_exc}\n")
     except Exception as exc:
         bridge.log_hook_error("Stop", "epochseal.handle_stop", exc)
 

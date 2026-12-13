@@ -159,6 +159,57 @@ html, body {
 .pill-purple { border-color: color-mix(in srgb, var(--cx-purple) 45%, transparent); color: #c8a8ff; }
 .pill-muted { color: var(--cx-muted); }
 
+/* Harness Watermark Badges ((AGY), (OMP), (MIMO), (OPENCODE)) */
+.entry-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.hw-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: var(--cx-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  border: 1px solid var(--cx-border);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.hw-agy {
+  background: color-mix(in srgb, #58a6ff 18%, var(--cx-surface-2));
+  border-color: color-mix(in srgb, #58a6ff 55%, transparent);
+  color: #8cc4ff;
+}
+.hw-omp {
+  background: color-mix(in srgb, #3fb950 18%, var(--cx-surface-2));
+  border-color: color-mix(in srgb, #3fb950 55%, transparent);
+  color: #7ee787;
+}
+.hw-mimo {
+  background: color-mix(in srgb, #a371f7 18%, var(--cx-surface-2));
+  border-color: color-mix(in srgb, #a371f7 55%, transparent);
+  color: #d2a8ff;
+}
+.hw-opencode {
+  background: color-mix(in srgb, #d29922 18%, var(--cx-surface-2));
+  border-color: color-mix(in srgb, #d29922 55%, transparent);
+  color: #f2cc60;
+}
+.hw-other {
+  background: color-mix(in srgb, #39c5cf 16%, var(--cx-surface-2));
+  border-color: color-mix(in srgb, #39c5cf 50%, transparent);
+  color: #76e4f7;
+}
+.hw-inferred {
+  opacity: 0.72;
+  border-style: dashed;
+}
+
 /* Modern Dark Translucent Scrollbars (zero 1996 light-gray native bars) */
 :root { color-scheme: dark; }
 *::-webkit-scrollbar { width: 6px; height: 6px; }

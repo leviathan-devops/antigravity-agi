@@ -10,7 +10,7 @@ description: >
 
 ## Core Laws
 
-1. **First-class sibling to grep**: `grep` stays for exact literal strings, error codes, config keys, and unsupported languages; `ripwire` owns all structural, architectural, call-graph, and blast-radius questions.
+1. **First-class member of `code-search-triad`**: Pair all three engines as equal siblings — `opengrok` (`:18080`) owns macro multi-repo Lucene symbol/definition search across all 13 indexed repos, `ripgrep` (`rg` / `agy-fast_fast:batch_search`) owns live disk literal/regex ground truth and config/leak sweeps, and `ripwire` owns per-repo AST structure, call graphs, blast radius, and post-edit contract checks.
 2. **One call answers the question**: Do not follow a successful `explore`, `for`, or `find_referencing_symbols` call with redundant `rg` sweeps for the same symbols.
 3. **Counts are floors**: `calledBy` and `uses` counts carry `counts_floor=true` and `declined_calls`. Zero means none statically resolved—never "none exists."
 4. **Budget discipline**: Start `explore` / `for` at `budget_tokens=3000`. Raise only when truncation/completeness gauges indicate missing context.

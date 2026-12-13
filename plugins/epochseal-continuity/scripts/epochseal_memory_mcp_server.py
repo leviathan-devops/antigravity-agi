@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""EpochSeal Continuity & MiMo-Code Memory OS MCP Server (Zero-Dependency Stdlib Pure-V6 Plugin).
+"""EpochSeal v6.3 Continuity & Real MiMo-Code Memory OS MCP Server (5 Pure-V6 Tools).
 
-Exposes strictly the 3 Pure-V6 EpochSeal / MiMo-Code MCP tools (all <=64 chars):
-  - epoch_memory_search
-  - epoch_history_query
+Exposes all 5 Pure-V6 EpochSeal / MiMo-Code MCP tools (all <=64 chars):
+  - epoch_memory_search  (verbatim MiMo-Code `tool/memory.txt` + `tool/memory.checkpoint.txt`)
+  - epoch_history_query  (verbatim MiMo-Code `tool/history.txt`)
   - epoch_memory_status
-(V7 `epoch_semantica_promote` is strictly benched OFF unless `enableSemanticaV7=true` / `AGY_ENABLE_SEMANTICA_V7=1`.)
+  - epoch_memory_note    (main-agent scratchpad -> `sessions/<cid>/notes.md`)
+  - epoch_task_progress  (subagent task journal -> `sessions/<cid>/tasks/<TID>/progress.md`)
+(V7 `epoch_semantica_promote` remains strictly benched OFF unless `enableSemanticaV7=true`.)
 Zero third-party pip dependencies (pure Python 3 stdlib JSON-RPC 2.0 stdio transport).
 """
 from __future__ import annotations
@@ -22,10 +24,43 @@ from typing import Any, Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import epochseal_continuity_core as _epoch_core  # noqa: E402
+import epochseal_memory_http_bridge as _bridge  # noqa: E402
 import epochseal_stop_auditor as _stop_auditor  # noqa: E402
 
+_MIMO_TOOL_DIR = Path(__file__).resolve().parent.parent / "mimocode-memory-core" / "tool"
 
-def _run_epoch_memory_cli(args: list[str], timeout: float = 10.0) -> str:
+
+def _load_verbatim_tool_text(filename: str, fallback: str) -> str:
+    fp = _MIMO_TOOL_DIR / filename
+    try:
+        if fp.is_file():
+            txt = fp.read_text(encoding="utf-8").strip()
+            if txt:
+                return txt
+    except OSError as exc:
+        _bridge.log_hook_error("MCP", f"epochseal.load_tool_txt.{filename}", exc)
+    return fallback
+
+
+def _build_memory_description() -> str:
+    base = _load_verbatim_tool_text(
+        "memory.txt",
+        "Search session/project/global memory using BM25 over markdown bodies.",
+    )
+    if os.environ.get("MIMOCODE_DISABLE_CHECKPOINT", "").strip() == "1":
+        return base
+    ckpt = _load_verbatim_tool_text("memory.checkpoint.txt", "")
+    return f"{base}\n\n{ckpt}".strip() if ckpt else base
+
+
+def _build_history_description() -> str:
+    return _load_verbatim_tool_text(
+        "history.txt",
+        "Search RAW conversation trajectory: prior user/assistant messages, tool inputs, tool errors.",
+    )
+
+
+def _run_epoch_memory_cli(args: list[str], timeout: float = 15.0) -> str:
     cli = Path(__file__).resolve().parent.parent / "mimocode-memory-core" / "epoch-memory-cli.ts"
     bun_bin = shutil.which("bun") or str(Path.home() / ".bun/bin/bun")
     root = os.environ.get("AGY_EPOCH_MARKDOWN_ROOT") or str(Path.home() / ".gemini/config/state/epoch-markdown")
@@ -43,6 +78,7 @@ def _run_epoch_memory_cli(args: list[str], timeout: float = 10.0) -> str:
             return out
         return json.dumps({"ok": False, "code": f"CLI_EXIT_{res.returncode}", "stderr": (res.stderr or "")[-400:]})
     except Exception as exc:
+        _bridge.log_hook_error("MCP", "epochseal.run_epoch_memory_cli", exc)
         return json.dumps({"ok": False, "code": "EPOCH_MEMORY_CLI_ERROR", "detail": str(exc)})
 
 
@@ -66,7 +102,7 @@ def epoch_memory_search(
     type: str = "",
     limit: int = 10,
 ) -> str:
-    """FTS5 full-text search across MiMo-Code epoch-markdown memory (checkpoint.md, shards, projects/*/MEMORY.md)."""
+    """FTS5 full-text search across MiMo-Code epoch-markdown memory via real upstream Memory.Service."""
     cmd = ["search", f"--query={query}", f"--limit={limit}"]
     if scope:
         cmd.append(f"--scope={scope}")
@@ -81,6 +117,42 @@ def epoch_memory_search(
     return _run_epoch_memory_cli(cmd)
 
 
+def _find_live_transcript_path(conv_id: str) -> str:
+    cid = str(conv_id or "").strip()
+    if not cid:
+        return ""
+    brain_root = Path(
+        os.environ.get("AGY_BRAIN_DIR") or (Path.home() / ".gemini" / "antigravity" / "brain")
+    ).expanduser()
+    logs_dir = brain_root / cid / ".system_generated" / "logs"
+    for fname in ("transcript_full.jsonl", "transcript.jsonl"):
+        cand = logs_dir / fname
+        if cand.is_file() and cand.stat().st_size > 0:
+            return str(cand)
+    return ""
+
+
+def _auto_sync_transcript_for_history(conv_id: str, project: str) -> None:
+    """BUG-8 fix: Incrementally ingest live unread transcript bytes before history queries so
+    fresh sessions return real verbatim hits immediately without waiting for first checkpoint."""
+    eff_conv = str(conv_id or "").strip() or _resolve_latest_active_conv_id(project=project)
+    if not eff_conv:
+        return
+    tpath = _find_live_transcript_path(eff_conv)
+    if not tpath:
+        return
+    eff_proj = _epoch_core.canonical_project_slug(project) if str(project or "").strip() else "default"
+    _run_epoch_memory_cli(
+        [
+            "ingest-history",
+            f"--conv={eff_conv}",
+            f"--project={eff_proj}",
+            f"--transcript={tpath}",
+        ],
+        timeout=8.0,
+    )
+
+
 def epoch_history_query(
     mode: str = "search",
     query: str = "",
@@ -89,13 +161,14 @@ def epoch_history_query(
     tool_name: str = "",
     message_id: str = "",
     part_id: str = "",
+    attachment: str = "",
     before: int = 5,
     after: int = 5,
     offset: int = 0,
     length: int = 4000,
     limit: int = 10,
 ) -> str:
-    """Query verbatim session transcript history from MiMo-Code history_fts.sqlite (mode='search' | 'around' | 'get')."""
+    """Query verbatim session transcript history via real upstream History.Service (mode='search' | 'around' | 'get')."""
     eff_mode = str(mode or "search").strip().lower()
     if eff_mode == "around" and not str(message_id or "").strip():
         return json.dumps(
@@ -117,6 +190,11 @@ def epoch_history_query(
             },
             ensure_ascii=False,
         )
+    if eff_mode in ("search", "around"):
+        try:
+            _auto_sync_transcript_for_history(conv_id, project)
+        except Exception as exc:
+            _bridge.log_hook_error("MCP", "epochseal.history_auto_sync", exc)
     cmd = ["history", f"--mode={eff_mode}"]
     if query:
         cmd.append(f"--query={query}")
@@ -130,15 +208,138 @@ def epoch_history_query(
         cmd.extend([f"--message-id={message_id}", f"--before={before}", f"--after={after}"])
     if part_id:
         cmd.extend([f"--part-id={part_id}", f"--offset={offset}", f"--length={length}"])
+    if attachment:
+        cmd.append(f"--attachment={attachment}")
     cmd.append(f"--limit={limit}")
     return _run_epoch_memory_cli(cmd)
 
 
+def _resolve_latest_active_conv_id(project: str = "") -> str:
+    """BUG-4 / ES-BUG-09: Auto-resolve the newest active primary session_id, strictly scoped by
+    `project` against `epoch_trajectory.sqlite` when a non-generic project slug is provided."""
+    import sqlite3
+
+    raw_proj = str(project or "").strip()
+    canon_proj = _epoch_core.canonical_project_slug(raw_proj) if raw_proj else ""
+    generic_projects = {"", "default", "shared_workspace", "shared-workspace", "antigravity", "no-workspace"}
+    md_root = Path(
+        os.environ.get("AGY_EPOCH_MARKDOWN_ROOT")
+        or (Path(os.environ.get("AGY_STATE_DIR") or (Path.home() / ".gemini/config/state")) / "epoch-markdown")
+    ).expanduser()
+    traj_db = Path(
+        os.environ.get("AGY_EPOCH_TRAJECTORY_DB") or str(md_root / ".db" / "epoch_trajectory.sqlite")
+    ).expanduser()
+
+    if canon_proj not in generic_projects and traj_db.is_file():
+        try:
+            con = sqlite3.connect(f"file:{traj_db}?mode=ro", uri=True, timeout=2.0)
+            try:
+                row = con.execute(
+                    "SELECT id FROM session WHERE project_id = ? AND parent_id IS NULL ORDER BY time_updated DESC LIMIT 1",
+                    (canon_proj,),
+                ).fetchone()
+                if row and row[0]:
+                    return str(row[0]).strip()
+                row2 = con.execute(
+                    "SELECT conv_id FROM epoch_checkpoint_state WHERE project_id = ? ORDER BY last_written_at_ms DESC LIMIT 1",
+                    (canon_proj,),
+                ).fetchone()
+                if row2 and row2[0]:
+                    return str(row2[0]).strip()
+            finally:
+                con.close()
+        except Exception as exc:
+            _bridge.log_hook_error("MCP", "epochseal.resolve_latest_conv.trajectory", exc)
+
+    try:
+        con = _epoch_core._connect()
+        try:
+            row = con.execute(
+                "SELECT session_id FROM epoch_fsm_state ORDER BY updated_at DESC LIMIT 1"
+            ).fetchone()
+            if row and row[0]:
+                return str(row[0]).strip()
+        finally:
+            con.close()
+    except Exception as exc:
+        _bridge.log_hook_error("MCP", "epochseal.resolve_latest_conv.sqlite", exc)
+    try:
+        sess_root = md_root / "sessions"
+        if sess_root.is_dir():
+            cands = sorted(
+                sess_root.glob("*/checkpoint.md"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            if cands:
+                return cands[0].parent.name
+    except Exception as exc:
+        _bridge.log_hook_error("MCP", "epochseal.resolve_latest_conv.fs", exc)
+    return ""
+
+
 def epoch_memory_status(conv_id: str = "", project: str = "default") -> str:
-    """Inspect Pure-V6 MiMo-Code memory status (watermark step, checkpoint/MEMORY tokens, shards, open tasks, durable-facts log)."""
+    """Inspect Pure-V6 MiMo-Code memory status (watermark, checkpoint/MEMORY tokens, shards, open tasks, durable-facts)."""
+    eff_conv = str(conv_id or "").strip() or _resolve_latest_active_conv_id(project=project)
     cmd = ["status", f"--project={_epoch_core.canonical_project_slug(project)}"]
-    if conv_id:
-        cmd.append(f"--conv={conv_id}")
+    if eff_conv:
+        cmd.append(f"--conv={eff_conv}")
+    return _run_epoch_memory_cli(cmd)
+
+
+def epoch_memory_note(
+    text: str,
+    conv_id: str = "",
+    project: str = "default",
+    turn: int = 0,
+) -> str:
+    """Append a structured scratchpad entry to `sessions/<conv_id>/notes.md` (guarded by MiMo-Code memory-path-guard)."""
+    eff_conv = str(conv_id or "").strip() or _resolve_latest_active_conv_id(project=project)
+    if not eff_conv:
+        return json.dumps({"ok": False, "code": "MISSING_CONV_ID"})
+    if not str(text or "").strip():
+        return json.dumps({"ok": False, "code": "MISSING_NOTE_TEXT"})
+    cmd = [
+        "append-note",
+        f"--conv={eff_conv}",
+        f"--project={_epoch_core.canonical_project_slug(project)}",
+        f"--turn={int(turn)}",
+        f"--text={text}",
+    ]
+    return _run_epoch_memory_cli(cmd)
+
+
+def epoch_task_progress(
+    task_id: str,
+    conv_id: str = "",
+    summary: str = "",
+    intent: str = "",
+    files: str = "",
+    commands: str = "",
+    outcome: str = "",
+    body: str = "",
+    project: str = "default",
+) -> str:
+    """Write validated `§1..§5` subagent task progress journal to `sessions/<conv_id>/tasks/<task_id>/progress.md`."""
+    eff_conv = str(conv_id or "").strip() or _resolve_latest_active_conv_id(project=project)
+    tid = str(task_id or "").strip()
+    if not eff_conv or not tid:
+        return json.dumps({"ok": False, "code": "MISSING_CONV_OR_TASK"})
+    if not str(body or "").strip():
+        body = (
+            f"## §1 Task identity\n- task_id: {tid}\n- short summary: {summary or tid}\n\n"
+            f"## §2 Subagent intent\n{intent or summary or 'Execute assigned subagent task.'}\n\n"
+            f"## §3 Files and code sections\n{files or '- (none modified)'}\n\n"
+            f"## §4 Verbatim commands\n```\n{commands or '(none)'}\n```\n\n"
+            f"## §5 Outcome and discoveries\n- Outcome: {outcome or 'completed'}\n"
+        )
+    cmd = [
+        "write-progress",
+        f"--conv={eff_conv}",
+        f"--task={tid}",
+        f"--project={_epoch_core.canonical_project_slug(project)}",
+        f"--text={body}",
+    ]
     return _run_epoch_memory_cli(cmd)
 
 
@@ -177,7 +378,7 @@ def epoch_semantica_promote(
 _V6_TOOLS_SCHEMA: list[dict[str, Any]] = [
     {
         "name": "epoch_memory_search",
-        "description": "FTS5 full-text search across MiMo-Code epoch-markdown memory (checkpoint.md, shards, projects/*/MEMORY.md). Scoped by project/conv_id to prevent foreign session leaks.",
+        "description": _build_memory_description(),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -196,7 +397,7 @@ _V6_TOOLS_SCHEMA: list[dict[str, Any]] = [
     },
     {
         "name": "epoch_history_query",
-        "description": "Query verbatim session transcript history from MiMo-Code history_fts.sqlite (mode='search' | 'around' | 'get'). Supports OR queries and conv_id/sessionId.",
+        "description": _build_history_description(),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -212,6 +413,7 @@ _V6_TOOLS_SCHEMA: list[dict[str, Any]] = [
                 "messageId": {"type": "string", "default": ""},
                 "part_id": {"type": "string", "default": ""},
                 "partId": {"type": "string", "default": ""},
+                "attachment": {"type": "string", "default": ""},
                 "before": {"type": "integer", "default": 5},
                 "after": {"type": "integer", "default": 5},
                 "offset": {"type": "integer", "default": 0},
@@ -222,7 +424,7 @@ _V6_TOOLS_SCHEMA: list[dict[str, Any]] = [
     },
     {
         "name": "epoch_memory_status",
-        "description": "Inspect Pure-V6 MiMo-Code memory status (watermark step, checkpoint/MEMORY tokens, shards, open tasks, durable-facts log).",
+        "description": "Inspect Pure-V6 MiMo-Code memory status (watermark, checkpoint/MEMORY tokens, shards, open tasks, notes, durable-facts).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -231,6 +433,43 @@ _V6_TOOLS_SCHEMA: list[dict[str, Any]] = [
                 "sessionId": {"type": "string", "default": ""},
                 "project": {"type": "string", "default": "default"},
             },
+        },
+    },
+    {
+        "name": "epoch_memory_note",
+        "description": "Append a free-form working scratchpad entry (`## [turn N · ISO-Z]`) to `sessions/<conv_id>/notes.md` for reconciliation at the next checkpoint pass. Sandboxed by MiMo-Code memory-path-guard.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "Scratchpad note bullet or decision to record in notes.md"},
+                "conv_id": {"type": "string", "default": ""},
+                "session_id": {"type": "string", "default": ""},
+                "sessionId": {"type": "string", "default": ""},
+                "project": {"type": "string", "default": "default"},
+                "turn": {"type": "integer", "default": 0},
+            },
+            "required": ["text"],
+        },
+    },
+    {
+        "name": "epoch_task_progress",
+        "description": "Write and validate a subagent's 5-section (`§1..§5`) progress journal at `sessions/<conv_id>/tasks/<task_id>/progress.md` with runtime-owned `written-at:` frontmatter for parent checkpoint reconciliation.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string", "description": "Assigned MiMo-Code task ID matching ^T\\d+(\\.\\d+)*$ (e.g. T1, T2.1)"},
+                "conv_id": {"type": "string", "default": ""},
+                "session_id": {"type": "string", "default": ""},
+                "sessionId": {"type": "string", "default": ""},
+                "project": {"type": "string", "default": "default"},
+                "summary": {"type": "string", "default": ""},
+                "intent": {"type": "string", "default": ""},
+                "files": {"type": "string", "default": ""},
+                "commands": {"type": "string", "default": ""},
+                "outcome": {"type": "string", "default": ""},
+                "body": {"type": "string", "default": "", "description": "Optional full §1..§5 markdown body"},
+            },
+            "required": ["task_id"],
         },
     },
 ]
@@ -284,6 +523,7 @@ def _dispatch_tool(tname: str, targs: dict[str, Any]) -> tuple[str, bool]:
             tool_name=str(targs.get("tool_name") or targs.get("toolName") or ""),
             message_id=str(targs.get("message_id") or targs.get("messageId") or ""),
             part_id=str(targs.get("part_id") or targs.get("partId") or ""),
+            attachment=str(targs.get("attachment") or ""),
             before=_opt_int(targs, "before", 5),
             after=_opt_int(targs, "after", 5),
             offset=_opt_int(targs, "offset", 0),
@@ -294,6 +534,27 @@ def _dispatch_tool(tname: str, targs: dict[str, Any]) -> tuple[str, bool]:
     if tname == "epoch_memory_status":
         res = epoch_memory_status(
             conv_id=_resolve_conv_arg(targs),
+            project=str(targs.get("project") or "default"),
+        )
+        return res, False
+    if tname == "epoch_memory_note":
+        res = epoch_memory_note(
+            text=str(targs.get("text") or ""),
+            conv_id=_resolve_conv_arg(targs),
+            project=str(targs.get("project") or "default"),
+            turn=_opt_int(targs, "turn", 0),
+        )
+        return res, False
+    if tname == "epoch_task_progress":
+        res = epoch_task_progress(
+            task_id=str(targs.get("task_id") or targs.get("taskId") or ""),
+            conv_id=_resolve_conv_arg(targs),
+            summary=str(targs.get("summary") or ""),
+            intent=str(targs.get("intent") or ""),
+            files=str(targs.get("files") or ""),
+            commands=str(targs.get("commands") or ""),
+            outcome=str(targs.get("outcome") or ""),
+            body=str(targs.get("body") or ""),
             project=str(targs.get("project") or "default"),
         )
         return res, False
@@ -329,10 +590,10 @@ def _handle_rpc(msg: dict[str, Any]) -> dict[str, Any] | None:
             "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "epochseal-memory", "version": "6.2.3"},
+                "serverInfo": {"name": "epochseal-memory", "version": "6.3.0"},
                 "instructions": (
-                    "Pure-V6 EpochSeal Continuity & MiMo-Code Markdown Memory OS "
-                    "(FTS5 checkpoint/MEMORY search, verbatim transcript history, and durable-facts status)."
+                    "Pure-V6.3 EpochSeal Continuity & Real 46/46 MiMo-Code Markdown Memory OS "
+                    "(FTS5 memory search, verbatim trajectory history, session notes, subagent task progress, and status)."
                 ),
             },
         }
@@ -347,6 +608,7 @@ def _handle_rpc(msg: dict[str, Any]) -> dict[str, Any] | None:
         try:
             text_out, is_err = _dispatch_tool(tname, targs)
         except Exception as exc:
+            _bridge.log_hook_error("MCP", f"epochseal.tool_call.{tname}", exc)
             text_out = json.dumps({"ok": False, "code": "MCP_TOOL_EXCEPTION", "detail": f"{type(exc).__name__}: {exc}"})
             is_err = True
         return {
@@ -385,7 +647,8 @@ class _StdlibMCPShim:
                 continue
             try:
                 msg = json.loads(line)
-            except Exception:
+            except Exception as exc:
+                _bridge.log_hook_error("MCP", "epochseal.stdio_json_parse", exc)
                 continue
             if not isinstance(msg, dict):
                 continue

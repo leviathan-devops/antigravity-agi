@@ -1,0 +1,18 @@
+{
+  "$schema": "trident-workflow-v1",
+  "meta": { "name": "plan-weaver", "tier": 1, "description": "W-0 K-KERNEL — cards derive → disjoint desks → topo-order waves → attach gates → R3/R4/R5 validate → emit I-B → journal — deterministic, no generation nodes" },
+  "nodes": [
+    { "id": "derive", "type": "gate", "class": "evidence", "config": { "phase": "derive desks — maximal disjoint sets over fileInventory (shared file → R3 FAIL naming desks+file)" } },
+    { "id": "validate", "type": "gate", "class": "evidence", "config": { "phase": "R3/R4/R5 validate — disjoint · every wave gated · no dangling deps (gateless waves fail closed)" } },
+    { "id": "emit", "type": "gate", "class": "evidence", "config": { "phase": "emit I-B WavePlan + todo rows (WAVE / DEP-GATE / QC kinds)" } },
+    { "id": "journal-sink", "type": "journal-sink", "class": "evidence" }
+  ],
+  "edges": [
+    { "from": "derive", "to": "validate", "via": "desks" },
+    { "from": "validate", "to": "emit", "via": "waves" },
+    { "from": "emit", "to": "journal-sink", "via": "plan" }
+  ],
+  "vars": { "outputDir": "dist/kernels" },
+  "journal": { "path": ".trident/plan-weaver.jsonl", "durable": false },
+  "gates": []
+}

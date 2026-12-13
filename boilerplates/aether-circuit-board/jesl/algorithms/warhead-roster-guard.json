@@ -1,0 +1,110 @@
+{
+  "$schema": "trident-workflow-v1",
+  "meta": {
+    "name": "warhead-roster-guard",
+    "tier": 1,
+    "description": "K-GATE 2 (roster-guard warhead): every wave carries a gate and every gate carries tokens. Each wave desk names its gate plus the passToken that gate must discharge; the gate asserts count >= waves plus per-wave gate eq plus per-wave passToken eq. Tamper twin: strip a passToken (blank it) -> gate FAILs exit 1 naming results.N.passToken. Fully CLI-castable (no extra caps).",
+    "slots": [
+      {
+        "id": "work-slot",
+        "kind": "parallel",
+        "instruction": "[WORK SLOT] Replace 'scenarios' parallel items with your gated waves (each an object with wave/gate/passToken, one gate per wave, one token per gate). Keep every gate eq and every passToken eq in lockstep: items.length must equal the wave count, every wave must name its gate, and every gate must carry its token."
+      },
+      {
+        "id": "gate-token-law",
+        "kind": "gate",
+        "instruction": "[GATE-TOKEN LAW] Fail-closed: a wave without a gate (gate field missing or blank) FAILs its eq assert at run; a gate without a token (passToken blank) FAILs its eq assert at run (exit 1, anchor names results.N.passToken with expected vs actual). A gateless or tokenless roster never passes silently. Prove the tamper FAIL with a live negative cast before shipping variants."
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "scenarios",
+      "type": "parallel",
+      "config": {
+        "items": [
+          {
+            "wave": "wave-9-dogfood",
+            "gate": "plan-gate",
+            "passToken": "ROSTER-G9"
+          },
+          {
+            "wave": "wave-9-gate-a",
+            "gate": "roster-guard",
+            "passToken": "ROSTER-GA"
+          },
+          {
+            "wave": "t-final-ship",
+            "gate": "ship-gate",
+            "passToken": "ROSTER-TF"
+          }
+        ]
+      }
+    },
+    {
+      "id": "gate",
+      "type": "gate",
+      "config": {
+        "asserts": [
+          {
+            "path": "$.count",
+            "op": "ge",
+            "value": 3
+          },
+          {
+            "path": "$.results.0.gate",
+            "op": "eq",
+            "value": "plan-gate"
+          },
+          {
+            "path": "$.results.1.gate",
+            "op": "eq",
+            "value": "roster-guard"
+          },
+          {
+            "path": "$.results.2.gate",
+            "op": "eq",
+            "value": "ship-gate"
+          },
+          {
+            "path": "$.results.0.passToken",
+            "op": "eq",
+            "value": "ROSTER-G9"
+          },
+          {
+            "path": "$.results.1.passToken",
+            "op": "eq",
+            "value": "ROSTER-GA"
+          },
+          {
+            "path": "$.results.2.passToken",
+            "op": "eq",
+            "value": "ROSTER-TF"
+          }
+        ]
+      }
+    },
+    {
+      "id": "sink",
+      "type": "journal-sink"
+    }
+  ],
+  "edges": [
+    {
+      "from": "scenarios",
+      "to": "gate",
+      "via": "count"
+    },
+    {
+      "from": "scenarios",
+      "to": "gate",
+      "via": "results"
+    },
+    {
+      "from": "gate",
+      "to": "sink",
+      "via": "rosterGateOut"
+    }
+  ],
+  "vars": {}
+}

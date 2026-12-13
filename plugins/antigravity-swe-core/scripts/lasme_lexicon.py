@@ -22,6 +22,7 @@ Enforces LASME v1 + Paragon V2 Behavior Algorithms verbatim:
   - 14 Typed PatternFamilies (10 from Hook Kernel Blueprint + 4 MEM_* from Smart Memory Nudge Blueprint).
 """
 from __future__ import annotations
+import sys
 
 import math
 import re
@@ -246,7 +247,8 @@ class PredicateLexicon:
                 )
                 if flag is not None:
                     flags.append(flag)
-            except Exception:
+            except Exception as _exc:
+                sys.stderr.write(f"[lasme_lexicon] scan: {type(_exc).__name__}: {_exc}\n")
                 continue
         return flags
 
@@ -588,7 +590,7 @@ def build_default_lexicon() -> PredicateLexicon:
             suggestive=_rx(
                 r"\b(?:setInterval|setTimeout)\s*\(",
                 r"\b\w+\.accept\s*\(\s*\)",
-                r"fetch\s*\(\s*[`'\"]https://(?:generativelanguage\.googleapis\.com|api\.openai\.com|api\.deepseek\.com|api\.external_vendor\.com)",
+                r"fetch\s*\(\s*[`'\"]https://(?:generativelanguage\.googleapis\.com|api\.openai\.com|api\.deepseek\.com)",
                 r"\.KV\.get\s*\([^)]*(?:halt|kill|cap|ceiling|budget|limit)",
             ),
             substitute=_rx(

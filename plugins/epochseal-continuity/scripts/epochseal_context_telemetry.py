@@ -6,6 +6,7 @@ Single source of truth used by:
   - agy-context-status.py (CLI /context diagnostic output)
 """
 from __future__ import annotations
+import sys
 
 import glob
 import json
@@ -23,7 +24,7 @@ AGENTS_MD = Path(os.environ.get("AGY_AGENTS_MD", str(Path.home() / ".gemini/conf
 VERIFY_DB = Path(os.environ.get("AGY_VERIFY_GATE_DB", str(Path.home() / ".gemini/config/state/verify_gate.sqlite")))
 EPOCH_DB = Path(os.environ.get("AGY_EPOCH_CONTINUITY_DB", str(Path.home() / ".gemini/config/state/epoch_continuity.sqlite")))
 KB_DB = Path(os.environ.get("AGY_TDAI_KB_DB_PATH", str(Path.home() / ".gemini/config/state/tdai-kb-catalog.sqlite")))
-THREADS_DB = Path(os.environ.get("AGY_THREADS_DB", os.environ.get("AGY_THREADS_DB", os.path.expanduser("~/.antigravity-agi/data/threads/store.sqlite"))))
+THREADS_DB = Path(os.environ.get("AGY_THREADS_DB", str(Path(os.environ.get("AGY_DATA_ROOT", str(Path.home() / ".antigravity-agi/data"))) / "threads/store.sqlite"))).expanduser()
 AETHER_RO_THREADS_DB = Path(os.environ.get("AETHER_THREADS_RO_DB", str(Path.home() / ".omp/threads/store.sqlite")))
 HOOK_STATE_FILE = Path(os.environ.get("AGY_HOOK_STATE_FILE", str(Path.home() / ".gemini/config/state/tdai-hook-state.json")))
 
@@ -40,8 +41,8 @@ def _read_env_d_override() -> str:
                 s = line.strip()
                 if s.startswith("AGY_CLI_AUTO_COMPACT_OVERRIDE="):
                     return s.split("=", 1)[1].strip().strip('"').strip("'")
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_context_telemetry] _read_env_d_override: {type(_exc).__name__}: {_exc}\n")
     return ""
 
 
@@ -66,7 +67,8 @@ def _parse_token_spec(raw: str, window_limit: int) -> int | None:
             tok = int(float(u))
             if 50_000 <= tok <= window_limit:
                 return tok
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_context_telemetry] _parse_token_spec: {type(_exc).__name__}: {_exc}\n")
         return None
     return None
 
@@ -130,8 +132,8 @@ def _empirical_session_ceiling(
             cal = int(round(med * 1.02))
             if cal >= 180_000:
                 return cal, med
-    except Exception:
-        pass
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_context_telemetry] _empirical_session_ceiling: {type(_exc).__name__}: {_exc}\n")
     return None, 0
 
 
@@ -226,7 +228,8 @@ def is_subagent_transcript(transcript_path: str | Path) -> bool:
             return False
         obj = json.loads(first)
         return str(obj.get("source") or "") != "USER_EXPLICIT" and str(obj.get("type") or "") != "USER_INPUT"
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_context_telemetry] is_subagent_transcript: {type(_exc).__name__}: {_exc}\n")
         return False
 
 
@@ -265,6 +268,11 @@ def analyze_transcript(transcript_path: str | Path, window_limit: int = WINDOW_M
         "usage_pct": empty_pct,
         "usage_bar": f"[{empty_bar}] {empty_pct}%",
         "total_steps": 0,
+        "max_step_index": 0,
+        "latest_planner_step_index": 0,
+        "latest_planner_tool_count": 0,
+        "planner_responses_since_compaction": 0,
+        "completed_tool_steps_since_compaction": 0,
         "compactions": 0,
         "last_compaction_step": 0,
         "last_compaction_ts": "none",
@@ -279,6 +287,11 @@ def analyze_transcript(transcript_path: str | Path, window_limit: int = WINDOW_M
         return empty
 
     total_steps = 0
+    max_step_index = 0
+    latest_planner_step_index = 0
+    latest_planner_tool_count = 0
+    planner_responses_since_compact = 0
+    completed_tool_steps_since_compact = 0
     compactions = 0
     last_compaction_step = 0
     last_compaction_ts = "none"
@@ -298,8 +311,16 @@ def analyze_transcript(transcript_path: str | Path, window_limit: int = WINDOW_M
                 total_steps += 1
                 try:
                     obj = json.loads(s)
-                except Exception:
+                except Exception as _exc:
+                    sys.stderr.write(f"[epochseal_context_telemetry] analyze_transcript: {type(_exc).__name__}: {_exc}\n")
                     continue
+
+                raw_idx = obj.get("step_index")
+                if not isinstance(raw_idx, int):
+                    raw_idx = obj.get("step")
+                step_num = int(raw_idx) if isinstance(raw_idx, int) else total_steps
+                if step_num > max_step_index:
+                    max_step_index = step_num
 
                 if total_steps == 1:
                     is_subagent = (
@@ -316,6 +337,10 @@ def analyze_transcript(transcript_path: str | Path, window_limit: int = WINDOW_M
                     chars_since_compact = len(str(obj.get("content") or ""))
                     user_turns_since_compact = 0
                     tool_calls_since_compact = 0
+                    planner_responses_since_compact = 0
+                    completed_tool_steps_since_compact = 0
+                    latest_planner_step_index = 0
+                    latest_planner_tool_count = 0
                     latest_exact_tokens = 0
                 else:
                     steps_since_compact += 1
@@ -326,12 +351,26 @@ def analyze_transcript(transcript_path: str | Path, window_limit: int = WINDOW_M
                     chars_since_compact += len(content) + len(thinking) + tcalls_len
                     raw_type = str(obj.get("type") or "").upper()
                     if raw_type == "PLANNER_RESPONSE":
+                        planner_responses_since_compact += 1
+                        latest_planner_step_index = step_num
+                        latest_planner_tool_count = len(tcalls) if isinstance(tcalls, list) else 0
                         inp = obj.get("input_tokens")
                         cr = obj.get("cache_read_tokens")
                         if inp is not None or cr is not None:
                             latest_exact_tokens = int(inp or 0) + int(cr or 0)
-                    if raw_type == "USER_INPUT":
+                    elif raw_type == "USER_INPUT":
                         user_turns_since_compact += 1
+                    elif raw_type and raw_type not in ("SYSTEM", "EPHEMERAL_MESSAGE", "CONVERSATION_HISTORY"):
+                        if (
+                            "TOOL" in raw_type
+                            or "COMMAND" in raw_type
+                            or "FILE" in raw_type
+                            or "MCP" in raw_type
+                            or "SEARCH" in raw_type
+                            or obj.get("tool_output") is not None
+                            or obj.get("tool_result") is not None
+                        ):
+                            completed_tool_steps_since_compact += 1
                     if isinstance(tcalls, list) and tcalls:
                         tool_calls_since_compact += len(tcalls)
     except Exception:
@@ -365,6 +404,11 @@ def analyze_transcript(transcript_path: str | Path, window_limit: int = WINDOW_M
         "usage_pct": pct,
         "usage_bar": f"[{bar}] {pct}%",
         "total_steps": total_steps,
+        "max_step_index": max(max_step_index, total_steps),
+        "latest_planner_step_index": latest_planner_step_index,
+        "latest_planner_tool_count": latest_planner_tool_count,
+        "planner_responses_since_compaction": planner_responses_since_compact,
+        "completed_tool_steps_since_compaction": completed_tool_steps_since_compact,
         "compactions": compactions,
         "last_compaction_step": last_compaction_step,
         "last_compaction_ts": last_compaction_ts,
@@ -405,7 +449,8 @@ def extract_latest_user_requests(
                     continue
                 try:
                     obj = json.loads(line)
-                except Exception:
+                except Exception as _exc:
+                    sys.stderr.write(f"[epochseal_context_telemetry] extract_latest_user_requests: {type(_exc).__name__}: {_exc}\n")
                     continue
                 typ = obj.get("type")
                 if typ == "PLANNER_RESPONSE":
@@ -463,7 +508,7 @@ def latest_threads_entries(
     project_tokens: list[str] | None = None,
 ) -> list[dict[str, str]]:
     """Read newest entries from Antigravity Threads SQLite (<5ms), strictly filtered by `project_tokens` when supplied.
-    Prevents unrelated project threads (e.g. epoch-seal) from leaking into a parallel session's (e.g. example-project) wakeup."""
+    Prevents unrelated project threads (e.g. epoch-seal) from leaking into a parallel session's (e.g. another project) wakeup."""
     db = THREADS_DB if THREADS_DB.exists() else AETHER_RO_THREADS_DB
     if not db.exists():
         return []
@@ -518,8 +563,8 @@ def latest_threads_entries(
         if con is not None:
             try:
                 con.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                sys.stderr.write(f"[epochseal_context_telemetry] latest_threads_entries: {type(_exc).__name__}: {_exc}\n")
 
 
 def latest_local_session_event(kind: str, session_id: str = "") -> dict[str, str] | None:
@@ -559,14 +604,15 @@ def latest_local_session_event(kind: str, session_id: str = "") -> dict[str, str
             "session_id": str(row[3] or ""),
             "content": str(row[4] or ""),
         }
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_context_telemetry] latest_local_session_event: {type(_exc).__name__}: {_exc}\n")
         return None
     finally:
         if con is not None:
             try:
                 con.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                sys.stderr.write(f"[epochseal_context_telemetry] latest_local_session_event: {type(_exc).__name__}: {_exc}\n")
 
 
 def read_verify_gate_summary(conv_id: str) -> dict[str, Any]:
@@ -615,8 +661,8 @@ def read_verify_gate_summary(conv_id: str) -> dict[str, Any]:
         if con is not None:
             try:
                 con.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                sys.stderr.write(f"[epochseal_context_telemetry] read_verify_gate_summary: {type(_exc).__name__}: {_exc}\n")
 
 
 def parse_ts_age_minutes(ts_str: str) -> float | None:
@@ -634,7 +680,8 @@ def parse_ts_age_minutes(ts_str: str) -> float | None:
             iso = f"{m.group(1)}T{m.group(2)}:{m.group(3) or '00'}+00:00"
             dt = datetime.fromisoformat(iso)
         return max(0.0, (datetime.now(timezone.utc) - dt).total_seconds() / 60.0)
-    except Exception:
+    except Exception as _exc:
+        sys.stderr.write(f"[epochseal_context_telemetry] parse_ts_age_minutes: {type(_exc).__name__}: {_exc}\n")
         return None
 
 

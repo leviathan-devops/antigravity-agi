@@ -1,0 +1,17 @@
+{
+  "blueprint": {
+    "name": "bad-edge",
+    "description": "Blueprint whose edge points at a node id that does not exist — the builder must refuse naming the edge",
+    "nodes": [
+      { "id": "seed", "kind": "gate" },
+      { "id": "work", "kind": "triplet-writer", "config": { "triplet": { "pattern": "x", "state": "PASS", "anchor": "y" } } }
+    ],
+    "edges": [
+      { "from": "seed", "to": "ghost-node", "via": "seed" }
+    ],
+    "fixtures": {
+      "golden": { "vars": {}, "expect": "PASS" }
+    },
+    "skill": { "inputs": "x", "outputs": "y", "when": "z" }
+  }
+}

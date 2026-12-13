@@ -311,7 +311,7 @@ def mint_deck(spec: dict[str, Any]) -> dict[str, Any]:
     if is_global_hook and len(non_agentic_neg) < 2 and not bool(spec.get("allow_legacy_no_cross_domain", False)):
         _err(
             f"Global hook deck ({plugin_name}) MUST include >=2 NEGATIVE cards with domain_class starting with 'NON_AGENTIC' "
-            f"(e.g., NON_AGENTIC_canvas_app, NON_AGENTIC_WEB_UI, NON_AGENTIC_UNIT_MATH, NON_AGENTIC_VIDEO) — got {len(non_agentic_neg)}."
+            f"(e.g., NON_AGENTIC_CHART_VIEWER, NON_AGENTIC_WEB_UI, NON_AGENTIC_UNIT_MATH, NON_AGENTIC_VIDEO) — got {len(non_agentic_neg)}."
         )
 
     # Lock 14 (v3.3): Continuity/memory decks MUST include >=1 sustained multi-turn build card (>=3 turns)

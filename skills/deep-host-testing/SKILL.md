@@ -36,6 +36,8 @@ Never assume `pkill -f <full-path>` restarted a daemon or plugin-hosted MCP serv
 | **Hook Scripts** (`.py`/`.mjs` per-event) | Atomic `rsync` + `mv` temp-swap for `hooks.json`/`plugin.json` | SHA-256 byte parity (`deployed_pairs`); next live tool call runs new code |
 | **Sidecar HTTP Daemons** (`sidecar.json` -> `node main.mjs`) | Kill matching PID via `/proc/<pid>/cwd == <sidecar-dir>` + basename (NOT full-path `pkill`!) or bump `sidecar.json` rev | `goal_closure_ledger.py check-stale-procs --entrypoint <path>` -> `fresh >= 1, stale == 0` + `HTTP 200 /health` |
 | **Plugin-Hosted MCP Stdio Servers** (`mcp_config.json`) | **`agy plugin disable <plugin> && sleep 2 && agy plugin enable <plugin>`** (never `pkill -f` alone; Desktop supervisor holds stale stdio until cycled) | `check-stale-procs` -> `fresh >= 1, stale == 0` + live positive & isolation MCP tool call returning expected schema/version |
+| **Plugin Slug Retirement / Rename** (replacing `<old-plugin>` with `<new-plugin>`) | **Two-Phase Graceful Drain (NEVER `mv`/`rm -rf` live `<old-plugin>` dir!):** `cp -a` archive to `plugins.retired/`, delete ONLY `hooks.json` & `plugin.json`, leave a manifest-free stdin-draining `{"decision":"allow"}` / `{}` stub at every retired `./scripts/*` path until all open Desktop LS sessions restart (`TR-14b`) | `0` manifests in `<old-plugin>`, drain stub outputs `{"decision":"allow"}`, `0` `fork/exec ENOENT` across open host sessions |
+| **Session-Scoped Host Canary Rollout** (`--scope-session <conv-uuid>`) | Write session scope file (`mode: SESSION_SCOPED`, `allowed_conversation_ids: [<uuid>]`, `allow_subagents_of_allowed: true`) **BEFORE** enabling the plugin; never run bare global deploy when operator requests session-scoped hot-seat | Live in-scope primary + spawned child Hydrogen subagent enforce; out-of-scope host sessions pass `<2ms` with `0` SQLite rows & `0` blocks |
 
 ---
 
@@ -83,3 +85,4 @@ Scaffold once with `ct_scaffold.py init --project <slug> --repo <path> --kind <p
 | **H-4** | Reusing a pre-deploy screenshot or artifact file | `stamp-phase-z2` hard-fails `PHASE_Z2_STALE_ARTIFACT` (`mtime < deploy_ts`) |
 | **H-5** | Primary-only plugin hot-seat or unattributed SQLite counts | `require_dual_actor: true` + `verify_subagent_hotseat_transcript` + `ts >= deploy_ts` |
 | **H-6** | Silently hotfixing host directly or killing unrelated host processes | Patch repo → Phase A reset → atomic re-deploy; only recycle declared manifest daemons |
+| **H-7** | Moving/deleting a retired plugin dir (`mv`/`rm -rf`) under open Desktop sessions | **Two-Phase Graceful Drain** (`TR-14b`): archive via `cp -a`, remove ONLY manifests, keep stdin-draining allow stub so open sessions never hit `fork/exec ENOENT` |

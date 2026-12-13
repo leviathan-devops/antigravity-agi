@@ -34,7 +34,7 @@ if [[ -n "$LATEST_BAK" && -d "$LATEST_BAK" ]]; then
   done
 fi
 
-for cli in agy-checkpoint paragon-ctl agy-threads graphify_snapshot_ctl.py verify-sidecar-plugin; do
+for cli in agy-checkpoint paragon-ctl agy-threads graphify_snapshot_ctl.py verify-sidecar-plugin theatricality-gate; do
   rm -f "$LOCAL_BIN/$cli"
 done
 

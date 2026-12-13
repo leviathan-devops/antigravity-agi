@@ -4,14 +4,14 @@
 Architecture:
   - PRIMARY WRITABLE STORE (Antigravity):
       SQLite WAL: ~/.antigravity-agi/data/threads/store.sqlite
-      Mirror:     ~/Workspace/THREADS/antigravity/
+      Mirror:     ~/.antigravity-agi/data/threads-mirror/antigravity/
       origin = 'antigravity', workspace = 'antigravity'
   - HISTORICAL CONTEXT (Aether — STRICTLY READ-ONLY, NEVER MUTATED):
       SQLite RO:  ~/.omp/threads/store.sqlite  (omp + mimocode)
-      Mirror RO:  Workspace/THREADS/{omp,mimocode}/
+      Mirror RO:  data/threads-mirror/{omp,mimocode}/
 
 Laws enforced mechanically:
-  1. ZERO writes ever touch ~/.omp/threads/store.sqlite or Workspace/THREADS/{omp,mimocode}/.
+  1. ZERO writes ever touch ~/.omp/threads/store.sqlite or data/threads-mirror/{omp,mimocode}/.
   2. Attempting to write to a slug that exists only in historical Aether fails closed with
      AETHER_HISTORICAL_FREEZE_REFUSED.
   3. Append-only stream (## [YYYY-MM-DD HH:MM] title + tags:), micro-threads (### micro/<name>),
@@ -34,12 +34,12 @@ from pathlib import Path
 EMBED_URL = os.environ.get("AGY_EMBED_URL", "http://127.0.0.1:18082/v1/embeddings")
 EMBED_MODEL = os.environ.get("AGY_EMBED_MODEL", "nomic-embed")
 
-AGY_HOME = Path(os.environ.get("AGY_HOME", "~/.antigravity-agi/data"))
+AGY_HOME = Path(os.environ.get("AGY_HOME", os.environ.get("AGY_DATA_ROOT", str(Path.home() / ".antigravity-agi/data")))).expanduser()
 AGY_DB = Path(os.environ.get("AGY_THREADS_DB", str(AGY_HOME / "threads" / "store.sqlite")))
 AGY_MIRROR_ROOT = Path(
     os.environ.get(
         "AGY_THREADS_MIRROR",
-        os.environ.get("AGY_THREADS_MIRROR", os.path.expanduser("~/.antigravity-agi/data/threads-mirror")),
+        str(Path(os.environ.get("AGY_DATA_ROOT", str(Path.home() / ".antigravity-agi/data"))) / "threads-mirror/antigravity"),
     )
 )
 THREADS_ROOT = AGY_MIRROR_ROOT.parent
@@ -209,7 +209,7 @@ def _parse_micros(body: str) -> dict[str, tuple[str, str]]:
 
 
 def rebuild_mirror(con: sqlite3.Connection) -> dict:
-    """Write-through disk mirror ONLY under Workspace/THREADS/antigravity/."""
+    """Write-through disk mirror ONLY under data/threads-mirror/antigravity/."""
     AGY_MIRROR_ROOT.mkdir(parents=True, exist_ok=True)
     branches_dir = AGY_MIRROR_ROOT / "_branches"
     db_dir = AGY_MIRROR_ROOT / "db"
@@ -1117,7 +1117,7 @@ def sync_entry_to_tdai(
                     keywords=f"{session_slug},durable-facts,threads,{tags}",
                     summary=f"User-gated durable facts for session '{session_slug}' (mirrored one-way from antigravity-journal#micro/durable-facts-{norm_slug(session_slug)}): {title}"[:400],
                     details=clean_body[:2400],
-                    paths=f"Workspace/THREADS/antigravity/_branches/antigravity-journal/micro/durable-facts-{norm_slug(session_slug)}.md",
+                    paths=f"data/threads-mirror/antigravity/_branches/antigravity-journal/micro/durable-facts-{norm_slug(session_slug)}.md",
                 )
             except Exception:
                 pass

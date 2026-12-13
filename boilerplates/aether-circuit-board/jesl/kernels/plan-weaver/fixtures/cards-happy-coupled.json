@@ -1,0 +1,34 @@
+{
+  "cards": [
+    {
+      "target": "polarity",
+      "constraints": ["NEW-files-only", "no new node kinds"],
+      "fileInventory": [
+        { "path": "cards/polarity.json", "role": "new" },
+        { "path": "tests/polarity.test.ts", "role": "new" }
+      ],
+      "acceptance": [
+        {
+          "id": "A1",
+          "command": "bunx tsc --noEmit && npx vitest run tests/polarity.test.ts",
+          "expected": "exit 0"
+        }
+      ]
+    },
+    {
+      "target": "registry",
+      "constraints": ["NEW-files-only", "registry append-only"],
+      "fileInventory": [
+        { "path": "cards/registry.json", "role": "new" },
+        { "path": "tests/registry.test.ts", "role": "new" }
+      ],
+      "acceptance": [
+        {
+          "id": "A2",
+          "command": "bunx tsc --noEmit && npx vitest run tests/registry.test.ts",
+          "expected": "exit 0"
+        }
+      ]
+    }
+  ]
+}

@@ -5,8 +5,6 @@
     "tencentdb-memory",
     "tencentdb-studio",
     "antigravity-swe-core",
-    "antigravity-sttgf",
-    "semantica-common-sense",
     "semantica-studio",
     "ars-umbris-studio",
     "jarvis-cortex",
@@ -23,9 +21,56 @@
     "graphify-studio/studio",
     "container-terminal/terminal"
   ],
-  "recommendedUpstreamPlugins": [
-    "agy-fast",
-    "agy-powertools",
-    "superpowers"
+  "upstreamPlugins": [
+    {
+      "slug": "agy-powertools",
+      "repo": "https://github.com/WhiteBr1ck/agy-powertools.git",
+      "description": "Session telemetry, context inspection, external worker tools, and native conversation branching"
+    },
+    {
+      "slug": "superpowers",
+      "repo": "https://github.com/obra/superpowers.git",
+      "description": "Core engineering workflows: brainstorming, systematic-debugging, TDD, subagent-driven-development, verification-before-completion"
+    },
+    {
+      "slug": "agy-fast",
+      "repo": "https://github.com/INK-Q/agy-fast.git",
+      "description": "Batched ripgrep search, parallel AST outlines, multi-hunk atomic edits, and low-latency verification checks"
+    }
+  ],
+  "recommendedMarketplacePlugins": [
+    {
+      "slug": "context7",
+      "repo": "https://github.com/upstash/context7",
+      "description": "Up-to-date library & framework API documentation lookup via MCP"
+    },
+    {
+      "slug": "chrome-devtools-plugin",
+      "repo": "https://github.com/ChromeDevTools/chrome-devtools-mcp",
+      "description": "Live Chrome DevTools debugging, DOM inspection, performance, and memory leak profiling"
+    },
+    {
+      "slug": "egm",
+      "repo": "https://github.com/google/elephant-goldfish-model",
+      "description": "Multi-perspective adversarial design, architecture, and documentation review personas"
+    },
+    {
+      "slug": "cloudflare",
+      "repo": "https://github.com/cloudflare/skills",
+      "description": "Cloudflare Workers, Workers AI, Durable Objects, R2, D1, and Zero Trust skills"
+    },
+    {
+      "slug": "gemini-api",
+      "repo": "https://github.com/google-gemini/gemini-skills",
+      "description": "Official Google Gemini API, Decisions API, and multimodal SDK skills"
+    }
+  ],
+  "recommendedCliTools": [
+    {
+      "name": "ripgrep",
+      "bin": "rg",
+      "repo": "https://github.com/BurntSushi/ripgrep",
+      "description": "Ultra-fast disk ground-truth literal and regex search (part of the Code-Search Triad)"
+    }
   ]
 }

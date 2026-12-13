@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """
-OMP EpochSeal v6.2.3 — Official XiaomiMiMo/MiMo-Code Provenance Verifier (AA-03).
+EpochSeal v6.3 — Official XiaomiMiMo/MiMo-Code Provenance Verifier (46/46 Wired Core).
 
 Fails closed unless:
 1. PROVENANCE.json pins https://github.com/XiaomiMiMo/MiMo-Code at exact commit
    a2ad358ac6612a567240e143124b32978f31ebd6.
-2. Exactly 51 verbatim upstream non-test files are listed and present on disk.
-3. Every single one of the 51 files matches BOTH upstream_sha256 and local_sha256
+2. Exactly 46 verbatim upstream non-test files are listed and present on disk (zero dead files).
+3. Every single one of the 46 files matches BOTH upstream_sha256 and local_sha256
    byte-for-byte on disk (zero silent edits).
-4. Zero references to PRIME-AGENT/vendor/MiMo-Code or 8fd65328 exist anywhere in
-   core/mimocode-memory-core/.
+4. Zero references to legacy fork traces exist anywhere in mimocode-memory-core/.
 """
 from __future__ import annotations
 
@@ -20,9 +19,8 @@ from pathlib import Path
 
 EXPECTED_REPO = "https://github.com/XiaomiMiMo/MiMo-Code"
 EXPECTED_COMMIT = "a2ad358ac6612a567240e143124b32978f31ebd6"
-EXPECTED_FILE_COUNT = 51
+EXPECTED_FILE_COUNT = 46
 REQUIRED_FILES = (
-    "memory/migration.ts",
     "memory/search-text.ts",
     "memory/fts-query.ts",
     "memory/paths.ts",
@@ -34,6 +32,8 @@ REQUIRED_FILES = (
     "plugin/subagent-progress-checker.ts",
     "tool/memory-path-guard.ts",
     "agent/prompt/checkpoint-writer.txt",
+    "agent/prompt/dream.txt",
+    "agent/prompt/distill.txt",
 )
 BANNED_SUBSTRINGS = ("PRIME-AGENT/vendor/MiMo-Code", "8fd65328")
 
@@ -97,10 +97,10 @@ def verify_mimocode_provenance(core_dir: Path) -> tuple[bool, list[str]]:
 
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
-    core_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else (repo_root / "core" / "mimocode-memory-core")
+    core_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else (repo_root / "plugins" / "epochseal-continuity" / "mimocode-memory-core")
     ok, errors = verify_mimocode_provenance(core_dir)
     if ok:
-        print(f"51/51 MIMOCODE_UPSTREAM_LOCKED repo={EXPECTED_REPO} commit={EXPECTED_COMMIT[:8]} files={EXPECTED_FILE_COUNT}")
+        print(f"46/46 MIMOCODE_UPSTREAM_LOCKED repo={EXPECTED_REPO} commit={EXPECTED_COMMIT[:8]} files={EXPECTED_FILE_COUNT}")
         return 0
     for e in errors:
         print(f"PROVENANCE_ERROR: {e}", file=sys.stderr)

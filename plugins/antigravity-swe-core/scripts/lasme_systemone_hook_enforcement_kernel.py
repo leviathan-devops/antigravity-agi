@@ -15,6 +15,7 @@ Unifies Blueprint #1 (LASME + System One Hook Kernel) and Blueprint #2 (Smart Me
                          MODEL prose UNVERIFIED_COMPLETION_CLAIM (+ :8090) + GR-4 Intent-Fidelity
 """
 from __future__ import annotations
+import sys
 
 import json
 import os
@@ -702,7 +703,8 @@ def scan_stubs_lasme(paths: list[str], conv_id: str = "") -> list[str]:
             continue
         try:
             source = p.read_text(encoding="utf-8", errors="replace")
-        except Exception:
+        except Exception as _exc:
+            sys.stderr.write(f"[lasme_systemone_hook_enforcement_kernel] scan_stubs_lasme: {type(_exc).__name__}: {_exc}\n")
             continue
 
         stripped = strip_code_structure(source, p.suffix)
@@ -786,7 +788,8 @@ def _extract_turn_tool_evidence(transcript_path: str) -> tuple[list[str], list[s
             o = json.loads(ln)
             if isinstance(o, dict):
                 objs.append(o)
-        except Exception:
+        except Exception as _exc:
+            sys.stderr.write(f"[lasme_systemone_hook_enforcement_kernel] _extract_turn_tool_evidence: {type(_exc).__name__}: {_exc}\n")
             continue
     start_idx = 0
     for i in range(len(objs) - 1, -1, -1):
@@ -953,7 +956,8 @@ def _extract_turn_outcomes(transcript_path: str) -> list[str]:
             o = json.loads(ln)
             if isinstance(o, dict):
                 objs.append(o)
-        except Exception:
+        except Exception as _exc:
+            sys.stderr.write(f"[lasme_systemone_hook_enforcement_kernel] _extract_turn_outcomes: {type(_exc).__name__}: {_exc}\n")
             continue
     start_idx = 0
     for i in range(len(objs) - 1, -1, -1):
@@ -981,8 +985,8 @@ def _extract_turn_outcomes(transcript_path: str) -> list[str]:
                 full_obj = _read_specific_full_line(p, int(o["step_index"]))
                 if full_obj and str(full_obj.get("content") or "").strip():
                     c = str(full_obj.get("content") or "").strip()
-            except Exception:
-                pass
+            except Exception as _exc:
+                sys.stderr.write(f"[lasme_systemone_hook_enforcement_kernel] _extract_turn_outcomes: {type(_exc).__name__}: {_exc}\n")
         if not c:
             continue
         if any(skip in c for skip in (

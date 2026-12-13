@@ -3,7 +3,7 @@
 
 Routes ALL writes exclusively to the Antigravity-native SQLite WAL store
 (`~/.antigravity-agi/data/threads/store.sqlite`) and disk mirror
-(`~/Workspace/THREADS/antigravity/`).
+(`~/.antigravity-agi/data/threads-mirror/antigravity/`).
 
 Historical Aether threads (`~/.omp/threads/store.sqlite` -> `THREADS/{omp,mimocode}/`)
 are strictly READ-ONLY historical context. Any write attempting to mutate an Aether-only
@@ -28,7 +28,7 @@ mcp = FastMCP(
     instructions=(
         "Universal Threads Manager (19 tools, Post-2026-11-25 Cutover). "
         "Writes EXCLUSIVELY to ~/.antigravity-agi/data/threads/store.sqlite "
-        "(mirrored to Workspace/THREADS/antigravity/); historical Aether is READ-ONLY. "
+        "(mirrored to ~/.antigravity-agi/data/threads-mirror/antigravity/); historical Aether is READ-ONLY. "
         "Set THREADS_HARNESS_TAG=<ACRONYM> (AGY, ZCode, OMP, ExternalModel) so every write stamps (<ACRONYM>) "
         "at the top, and set THREADS_SYNC_TDAI=0 on non-AGY harnesses. "
         "Threads writes are strictly user-gated (zero autonomous writes). "
@@ -117,7 +117,7 @@ def threads_persist_durable_facts(
         slug=slug,
         conv_id=conv_id,
         step_idx=step_idx,
-        sync_tdai=True,
+        sync_tdai=agy_th.SYNC_TDAI_DEFAULT,
     )
 
 
@@ -140,7 +140,7 @@ def threads_get_durable_facts(
         around_entry=around_entry,
         top_k=top_k,
         max_chars=max_chars,
-        absorb_tdai=True,
+        absorb_tdai=agy_th.SYNC_TDAI_DEFAULT,
     )
 
 
@@ -207,7 +207,7 @@ def threads_merge(dest: str, sources_csv: str, kind: str = "master") -> str:
 
 @mcp.tool()
 def threads_sync_and_mirror(rebuild_mirror: bool = False) -> str:
-    """Rebuild the Antigravity disk mirror under Workspace/THREADS/antigravity/ (never mutates Aether)."""
+    """Rebuild the Antigravity disk mirror under ~/.antigravity-agi/data/threads-mirror/antigravity/ (never mutates Aether)."""
     con = agy_th.init_agy_db()
     try:
         manifest = agy_th.rebuild_mirror(con)

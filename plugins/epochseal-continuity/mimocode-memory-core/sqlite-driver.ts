@@ -1,32 +1,53 @@
 /**
- * EpochSeal v6.0 Direct bun:sqlite WAL Driver for Official MiMo-Code Memory OS & History FTS5.
- * Drops Drizzle/Effect-TS dependencies while preserving exact upstream table/column schemas
- * (memory/fts.sql.ts, history/fts.sql.ts), dual-root reconciliation, BM25 score-floor filtering,
- * Han/CJK search-text isolation, verbatim History FTS5 search/around/get, and atomic file writes.
+ * EpochSeal v6.3 — Real MiMo-Code Trajectory, Memory & History Service Facade (`sqlite-driver.ts`).
+ *
+ * Delegates directly to unmodified upstream `XiaomiMiMo/MiMo-Code @ a2ad358a` services:
+ *   - `memory/index.ts` (`Memory.Service`, `memory/reconcile.ts`, `memory/service.ts`)
+ *   - `history/index.ts` (`History.Service`, `history/service.ts`, `history/writer.ts`,
+ *     `history/import.ts`, `history/extract.ts`, `history/chunk-write.ts`, `history/projection.ts`,
+ *     `history/resolve.ts`)
+ *   - `tool/memory.ts` (`MemoryTool`, `tool/memory.txt`, `tool/memory.checkpoint.txt`,
+ *     `tool/checkpoint-description.ts`)
+ *   - `tool/history.ts` (`HistoryTool`, `tool/history.txt`)
+ *   - `host-shim/transcript-sync.ts` (`syncTranscriptToTrajectoryDb`, <5% generic tool rows)
+ *
+ * Backed by unified WAL SQLite (`epoch_trajectory.sqlite`) via `host-shim/storage.ts`.
+ * Zero silent exception swallows.
  */
-import { Database } from "bun:sqlite"
+import { Database as BunSqlite } from "bun:sqlite"
 import * as fs from "fs"
-import * as fsp from "fs/promises"
 import * as path from "path"
-import { createHash } from "crypto"
+import { Effect, Layer } from "effect"
 
-import { buildFtsQuery as buildMemoryFtsQuery } from "./memory/fts-query"
-import {
-  buildSearchIndexText,
-  restoreSearchSnippet,
-  SNIPPET_START,
-  SNIPPET_END,
-  SNIPPET_ELLIPSIS,
-} from "./memory/search-text"
-import {
-  parsePath,
-  parseCcPath,
-  parseCcFrontmatterType,
-  type MemoryLocator,
-} from "./memory/paths"
-import { buildFtsQuery as buildHistoryFtsQuery } from "./history/fts-query"
-import { basePartId } from "./history/chunk"
-import { cleanDataUrls, summary as summarizeHistoryText } from "./history/media"
+import { setMemoryRoot, resolveEpochMarkdownRoot, resolveMimoDataDir } from "./host-shim/global"
+import { Database, getTrajectoryDb, resetDatabaseCache, resolveTrajectoryDbPath } from "./host-shim/storage"
+import { Config, Provider, setActiveProject } from "./host-shim/config"
+import { Bus, emitBusEventSync } from "./host-shim/bus"
+import { syncTranscriptToTrajectoryDb, sessionKeyPrefix, type TranscriptSyncResult } from "./host-shim/transcript-sync"
+
+import { Memory } from "./memory"
+import { reconcileMemory } from "./memory/reconcile"
+import { History } from "./history"
+import { extract as extractHistoryPart } from "./history/extract"
+import { indexImportedParts } from "./history/import"
+import * as HistoryWriter from "./history/writer"
+import { MemoryTool } from "./tool/memory"
+import { HistoryTool } from "./tool/history"
+import { withCheckpointDescription } from "./tool/checkpoint-description"
+import { NOTES_TEMPLATE, CHECKPOINT_TEMPLATE, MEMORY_TEMPLATE } from "./session/checkpoint-templates"
+import { notesPath, checkpointPath, memoryPath, progressPath } from "./session/checkpoint-paths"
+import { SessionID, ProjectID } from "./host-shim/schemas"
+
+export interface CheckpointWatermark {
+  conv_id: string
+  project_id: string
+  last_checkpoint_step: number
+  checkpoint_count: number
+  last_threshold: number
+  last_mode: string
+  last_sha16: string
+  last_written_at_ms: number
+}
 
 export function atomicWriteFileSync(filePath: string, content: string): void {
   const dir = path.dirname(filePath)
@@ -42,298 +63,116 @@ export function atomicWriteFileSync(filePath: string, content: string): void {
   fs.renameSync(tmpPath, filePath)
 }
 
-export function runTransaction<T>(db: Database, fn: (db: Database) => T): T {
-  db.exec("BEGIN IMMEDIATE")
-  try {
-    const out = fn(db)
-    db.exec("COMMIT")
-    return out
-  } catch (err) {
-    try {
-      db.exec("ROLLBACK")
-    } catch {
-      // ignore rollback errors if already rolled back
-    }
-    throw err
-  }
-}
-
-function configureWal(db: Database): void {
-  db.exec("PRAGMA journal_mode=WAL;")
-  db.exec("PRAGMA busy_timeout=8000;")
-  db.exec("PRAGMA synchronous=NORMAL;")
-  db.exec("PRAGMA foreign_keys=ON;")
-}
-
-export function openMemoryDb(dbPath: string): Database {
-  fs.mkdirSync(path.dirname(dbPath), { recursive: true })
-  const db = new Database(dbPath, { create: true })
-  configureWal(db)
-
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS memory_fts (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      path TEXT NOT NULL UNIQUE,
-      scope TEXT NOT NULL,
-      scope_id TEXT NOT NULL DEFAULT '',
-      type TEXT NOT NULL,
-      body TEXT NOT NULL,
-      body_idx TEXT NOT NULL,
-      fingerprint TEXT NOT NULL,
-      last_indexed_at INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS memory_fts_scope_idx ON memory_fts(scope, scope_id);
-    CREATE INDEX IF NOT EXISTS memory_fts_type_idx ON memory_fts(type);
-
-    CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts_idx USING fts5(
-      body_idx,
-      content='memory_fts',
-      content_rowid='id',
-      tokenize='unicode61'
-    );
-
-    CREATE TRIGGER IF NOT EXISTS memory_fts_ai AFTER INSERT ON memory_fts BEGIN
-      INSERT INTO memory_fts_idx(rowid, body_idx) VALUES (new.id, new.body_idx);
-    END;
-    CREATE TRIGGER IF NOT EXISTS memory_fts_ad AFTER DELETE ON memory_fts BEGIN
-      INSERT INTO memory_fts_idx(memory_fts_idx, rowid, body_idx) VALUES('delete', old.id, old.body_idx);
-    END;
-    CREATE TRIGGER IF NOT EXISTS memory_fts_au AFTER UPDATE ON memory_fts BEGIN
-      INSERT INTO memory_fts_idx(memory_fts_idx, rowid, body_idx) VALUES('delete', old.id, old.body_idx);
-      INSERT INTO memory_fts_idx(rowid, body_idx) VALUES (new.id, new.body_idx);
-    END;
-
-    CREATE TABLE IF NOT EXISTS memory_index_migration (
-      version INTEGER PRIMARY KEY,
-      cursor INTEGER NOT NULL DEFAULT 0
-    );
-
+function ensureWatermarkTable(sqlite: BunSqlite): void {
+  sqlite.exec(`
     CREATE TABLE IF NOT EXISTS epoch_checkpoint_state (
       conv_id TEXT PRIMARY KEY,
       project_id TEXT NOT NULL DEFAULT '',
       last_checkpoint_step INTEGER NOT NULL DEFAULT -1,
       checkpoint_count INTEGER NOT NULL DEFAULT 0,
       last_threshold INTEGER NOT NULL DEFAULT 0,
-      last_mode TEXT NOT NULL DEFAULT 'deterministic',
+      last_mode TEXT NOT NULL DEFAULT 'acp_70_30',
       last_sha16 TEXT NOT NULL DEFAULT '',
       last_written_at_ms INTEGER NOT NULL DEFAULT 0
     );
   `)
-
-  // Ensure migration v1 row exists matching upstream memory/migration.ts
-  db.exec(`INSERT OR IGNORE INTO memory_index_migration(version, cursor) VALUES (1, 0);`)
-  return db
 }
 
-export function openHistoryDb(dbPath: string): Database {
-  fs.mkdirSync(path.dirname(dbPath), { recursive: true })
-  const db = new Database(dbPath, { create: true })
-  configureWal(db)
-
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS history_fts (
-      part_id TEXT PRIMARY KEY,
-      session_id TEXT NOT NULL,
-      message_id TEXT NOT NULL,
-      project_id TEXT NOT NULL,
-      kind TEXT NOT NULL,
-      body TEXT NOT NULL,
-      body_idx TEXT NOT NULL,
-      tool_name TEXT,
-      time_created INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS history_fts_session_idx ON history_fts(session_id, time_created);
-    CREATE INDEX IF NOT EXISTS history_fts_project_idx ON history_fts(project_id, time_created);
-    CREATE INDEX IF NOT EXISTS history_fts_message_idx ON history_fts(message_id);
-    CREATE INDEX IF NOT EXISTS history_fts_kind_idx ON history_fts(kind);
-
-    CREATE VIRTUAL TABLE IF NOT EXISTS history_fts_idx USING fts5(
-      body_idx,
-      content='history_fts',
-      content_rowid='rowid',
-      tokenize='unicode61'
-    );
-
-    CREATE TRIGGER IF NOT EXISTS history_fts_ai AFTER INSERT ON history_fts BEGIN
-      INSERT INTO history_fts_idx(rowid, body_idx) VALUES (new.rowid, new.body_idx);
-    END;
-    CREATE TRIGGER IF NOT EXISTS history_fts_ad AFTER DELETE ON history_fts BEGIN
-      INSERT INTO history_fts_idx(history_fts_idx, rowid, body_idx) VALUES('delete', old.rowid, old.body_idx);
-    END;
-    CREATE TRIGGER IF NOT EXISTS history_fts_au AFTER UPDATE ON history_fts BEGIN
-      INSERT INTO history_fts_idx(history_fts_idx, rowid, body_idx) VALUES('delete', old.rowid, old.body_idx);
-      INSERT INTO history_fts_idx(rowid, body_idx) VALUES (new.rowid, new.body_idx);
-    END;
-
-    CREATE TABLE IF NOT EXISTS history_index_migration (
-      version INTEGER PRIMARY KEY,
-      phase TEXT NOT NULL CHECK(phase IN ('clean', 'repair', 'finalize', 'done')),
-      cursor INTEGER NOT NULL,
-      fts_end INTEGER NOT NULL,
-      part_end INTEGER NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS history_media_attachments (
-      attachment_id TEXT PRIMARY KEY,
-      part_id TEXT NOT NULL,
-      mime TEXT NOT NULL,
-      url TEXT NOT NULL,
-      created_at INTEGER NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS history_ingest_cursor (
-      session_id TEXT PRIMARY KEY,
-      transcript_path TEXT NOT NULL,
-      last_step_index INTEGER NOT NULL DEFAULT -1,
-      last_file_size INTEGER NOT NULL DEFAULT 0,
-      updated_at INTEGER NOT NULL
-    );
-  `)
-
-  db.exec(`INSERT OR IGNORE INTO history_index_migration(version, phase, cursor, fts_end, part_end) VALUES (1, 'done', 0, 0, 0);`)
-  return db
-}
-
-function isExcludedMarkdownArtifact(filePath: string): boolean {
-  const base = path.basename(filePath).toLowerCase()
-  if (base.startsWith(".")) return true
-  if (base.endsWith(".invalid.md")) return true
-  if (base === "last-wakeup-full.md") return true
-  if (base.includes(".tmp.")) return true
-  return false
-}
-
-async function walkMarkdownFiles(root: string): Promise<string[]> {
-  const out: string[] = []
-  async function recurse(dir: string): Promise<void> {
-    const entries = await fsp.readdir(dir, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => {
-      if (e.code === "ENOENT") return [] as fs.Dirent[]
-      throw e
-    })
-    for (const entry of entries) {
-      if (entry.name.startsWith(".")) continue
-      const full = path.join(dir, entry.name)
-      if (entry.isDirectory()) await recurse(full)
-      else if (entry.isFile() && full.endsWith(".md") && !isExcludedMarkdownArtifact(full)) out.push(full)
-    }
+export function openMemoryDb(dbPath?: string): BunSqlite {
+  if (dbPath) {
+    const parent = path.dirname(path.dirname(path.resolve(dbPath)))
+    setMemoryRoot(parent)
   }
-  await recurse(root)
-  return out
+  // Initialize unified trajectory schema first, then return an independent WAL connection
+  // so caller `.close()` never tears down Drizzle's cached singleton handle.
+  getTrajectoryDb()
+  const trajPath = resolveTrajectoryDbPath()
+  const conn = new BunSqlite(trajPath, { create: true })
+  conn.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 8000;")
+  ensureWatermarkTable(conn)
+  return conn
 }
 
-async function walkCcRoot(base: string): Promise<string[]> {
-  const slugs = await fsp.readdir(base, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => {
-    if (e.code === "ENOENT") return [] as fs.Dirent[]
-    throw e
-  })
-  const out: string[] = []
-  for (const entry of slugs) {
-    if (!entry.isDirectory()) continue
-    const memDir = path.join(base, entry.name, "memory")
-    const exists = await fsp.stat(memDir).then(() => true).catch(() => false)
-    if (!exists) continue
-    out.push(...(await walkMarkdownFiles(memDir)))
+export function openHistoryDb(dbPath?: string): BunSqlite {
+  return openMemoryDb(dbPath)
+}
+
+export function getCheckpointWatermark(db: BunSqlite, convId: string): CheckpointWatermark | null {
+  ensureWatermarkTable(db)
+  const row = db
+    .prepare(
+      `SELECT conv_id, project_id, last_checkpoint_step, checkpoint_count, last_threshold, last_mode, last_sha16, last_written_at_ms
+       FROM epoch_checkpoint_state WHERE conv_id = ?`,
+    )
+    .get(convId) as CheckpointWatermark | null
+  return row ?? null
+}
+
+export function upsertCheckpointWatermark(db: BunSqlite, wm: CheckpointWatermark): void {
+  ensureWatermarkTable(db)
+  db.prepare(
+    `INSERT INTO epoch_checkpoint_state (conv_id, project_id, last_checkpoint_step, checkpoint_count, last_threshold, last_mode, last_sha16, last_written_at_ms)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(conv_id) DO UPDATE SET
+       project_id = excluded.project_id,
+       last_checkpoint_step = excluded.last_checkpoint_step,
+       checkpoint_count = excluded.checkpoint_count,
+       last_threshold = excluded.last_threshold,
+       last_mode = excluded.last_mode,
+       last_sha16 = excluded.last_sha16,
+       last_written_at_ms = excluded.last_written_at_ms`,
+  ).run(
+    wm.conv_id,
+    wm.project_id,
+    wm.last_checkpoint_step,
+    wm.checkpoint_count,
+    wm.last_threshold,
+    wm.last_mode,
+    wm.last_sha16,
+    wm.last_written_at_ms,
+  )
+}
+
+export function advanceCheckpointWatermark(
+  db: BunSqlite,
+  input: {
+    convId: string
+    projectId: string
+    step: number
+    threshold: number
+    mode: string
+    sha16: string
+  },
+): CheckpointWatermark {
+  const prev = getCheckpointWatermark(db, input.convId)
+  const safeStep = Number.isFinite(input.step) ? Math.floor(input.step) : 0
+  const wm: CheckpointWatermark = {
+    conv_id: input.convId,
+    project_id: input.projectId,
+    last_checkpoint_step: Math.max(prev?.last_checkpoint_step ?? -1, safeStep),
+    checkpoint_count: (prev?.checkpoint_count ?? 0) + 1,
+    last_threshold: input.threshold,
+    last_mode: input.mode,
+    last_sha16: input.sha16,
+    last_written_at_ms: Date.now(),
   }
-  return out
+  upsertCheckpointWatermark(db, wm)
+  return wm
 }
 
-function parseRootRelativeLocator(absPath: string, mimoRoot: string): MemoryLocator | null {
-  const direct = parsePath(absPath)
-  if (direct) return direct
-  // Support custom EpochSeal memory roots that may not contain literal "/memory/" segment
-  const normRoot = path.resolve(mimoRoot)
-  const normPath = path.resolve(absPath)
-  if (!normPath.startsWith(normRoot + path.sep)) return null
-  const rel = path.relative(normRoot, normPath).replaceAll(path.sep, "/")
-  return parsePath(`/memory/${rel}`)
+function normalizeScopeRoot(rootDir?: string): string {
+  if (rootDir) setMemoryRoot(rootDir)
+  const dataDir = resolveMimoDataDir()
+  return path.join(dataDir, "memory")
 }
 
 export async function reconcileMemoryDb(
-  db: Database,
+  _db: BunSqlite | null,
   roots: { mimo: string; cc?: string },
-): Promise<{ indexed: number; pruned: number; total: number }> {
-  const mimoFiles = new Set(await walkMarkdownFiles(roots.mimo))
-  const ccFiles = roots.cc ? new Set(await walkCcRoot(roots.cc)) : new Set<string>()
-  const diskPaths = new Set<string>([...mimoFiles, ...ccFiles])
-
-  const existingRows = db
-    .prepare("SELECT path, fingerprint FROM memory_fts")
-    .all() as Array<{ path: string; fingerprint: string }>
-  const indexed = new Map<string, string>(existingRows.map((r) => [r.path, r.fingerprint]))
-
-  const deleteStmt = db.prepare("DELETE FROM memory_fts WHERE path = ?")
-  const upsertStmt = db.prepare(`
-    INSERT INTO memory_fts(path, scope, scope_id, type, body, body_idx, fingerprint, last_indexed_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(path) DO UPDATE SET
-      scope = excluded.scope,
-      scope_id = excluded.scope_id,
-      type = excluded.type,
-      body = excluded.body,
-      body_idx = excluded.body_idx,
-      fingerprint = excluded.fingerprint,
-      last_indexed_at = excluded.last_indexed_at
-  `)
-
-  let pruned = 0
-  let indexedCount = 0
-
-  const updates: Array<{
-    absPath: string
-    scope: string
-    scope_id: string
-    type: string
-    body: string
-    body_idx: string
-    fingerprint: string
-  }> = []
-
-  const processFile = async (absPath: string, loc: MemoryLocator, bodyType: "mimo" | "cc") => {
-    const stat = await fsp.stat(absPath).catch(() => null)
-    if (!stat) return
-    const fingerprint = `${stat.size}-${Math.floor(stat.mtimeMs)}`
-    if (indexed.get(absPath) === fingerprint) return
-    const body = await Bun.file(absPath).text()
-    const body_idx = buildSearchIndexText(body)
-    const finalType = bodyType === "cc" ? (parseCcFrontmatterType(body) ?? "free") : loc.type
-    updates.push({
-      absPath,
-      scope: loc.scope,
-      scope_id: loc.scope_id,
-      type: finalType,
-      body,
-      body_idx,
-      fingerprint,
-    })
-  }
-
-  for (const p of mimoFiles) {
-    const loc = parseRootRelativeLocator(p, roots.mimo)
-    if (!loc) continue
-    await processFile(p, loc, "mimo")
-  }
-  for (const p of ccFiles) {
-    const loc = parseCcPath(p)
-    if (!loc) continue
-    await processFile(p, loc, "cc")
-  }
-
-  runTransaction(db, () => {
-    for (const p of indexed.keys()) {
-      if (!diskPaths.has(p)) {
-        deleteStmt.run(p)
-        pruned++
-      }
-    }
-    const now = Date.now()
-    for (const u of updates) {
-      upsertStmt.run(u.absPath, u.scope, u.scope_id, u.type, u.body, u.body_idx, u.fingerprint, now)
-      indexedCount++
-    }
-  })
-
-  const totalRow = db.prepare("SELECT COUNT(*) AS c FROM memory_fts").get() as { c: number }
-  return { indexed: indexedCount, pruned, total: totalRow.c }
+): Promise<{ indexed: number; pruned: number }> {
+  const mimoLink = normalizeScopeRoot(roots.mimo)
+  getTrajectoryDb()
+  return await reconcileMemory({ mimo: mimoLink, cc: roots.cc })
 }
 
 export interface MemorySearchHit {
@@ -345,662 +184,416 @@ export interface MemorySearchHit {
   type: string
 }
 
-export function searchMemoryDb(
-  db: Database,
-  input: {
-    query: string
-    scope?: string
-    scope_id?: string
-    project?: string
-    conv_id?: string
-    type?: string
-    limit?: number
-    floorRatio?: number
-  },
-): MemorySearchHit[] {
-  const ftsQuery = buildMemoryFtsQuery(input.query)
-  if (!ftsQuery) return []
+export async function searchMemoryService(input: {
+  root: string
+  query: string
+  scope?: string
+  scope_id?: string
+  project?: string
+  conv_id?: string
+  type?: string
+  limit?: number
+  cc?: string
+}): Promise<{ hits: MemorySearchHit[]; formattedOutput: string }> {
+  const mimoLink = normalizeScopeRoot(input.root)
+  if (input.project) setActiveProject(input.project)
+  getTrajectoryDb()
 
-  const limit = Math.min(Math.max(input.limit ?? 10, 1), 50)
-  const floorRatio = input.floorRatio ?? 0.15
-  const conditions: string[] = [
-    "memory_fts.path NOT LIKE '%.invalid.md'",
-    "memory_fts.path NOT LIKE '%/last-wakeup-full.md'",
-  ]
-  const params: Array<string | number> = []
+  const effLimit = Math.max(1, Math.min(50, input.limit ?? 10))
+  const effScope =
+    input.scope ||
+    (input.conv_id && !input.project ? "sessions" : input.project && !input.conv_id ? "projects" : undefined)
+  const effScopeId =
+    input.scope_id ||
+    (effScope === "sessions" ? input.conv_id : effScope === "projects" ? input.project : undefined)
 
-  if (input.scope) {
-    conditions.push("memory_fts.scope = ?")
-    params.push(input.scope)
-    const effScopeId =
-      input.scope_id ||
-      (input.scope === "sessions" ? input.conv_id : input.scope === "projects" ? input.project : undefined)
-    if (effScopeId) {
-      conditions.push("memory_fts.scope_id = ?")
-      params.push(effScopeId)
-    }
-  } else if (input.project || input.conv_id) {
-    // Strict project/session isolation: NEVER leak foreign sessions/* when project or conv_id is specified
-    const scopeBranches: string[] = ["memory_fts.scope = 'global'"]
-    if (input.project) {
-      scopeBranches.push("(memory_fts.scope = 'projects' AND memory_fts.scope_id = ?)")
-      params.push(input.project)
-    }
-    if (input.conv_id) {
-      scopeBranches.push("(memory_fts.scope = 'sessions' AND memory_fts.scope_id = ?)")
-      params.push(input.conv_id)
-    }
-    conditions.push(`(${scopeBranches.join(" OR ")})`)
-  } else if (input.scope_id) {
-    conditions.push("memory_fts.scope_id = ?")
-    params.push(input.scope_id)
-  }
-  if (input.type) {
-    conditions.push("memory_fts.type = ?")
-    params.push(input.type)
-  }
-  const whereClause = conditions.length > 0 ? `AND ${conditions.join(" AND ")}` : ""
-  const fetchLimit = Math.min(limit * 3, 50)
-
-  const sql = `
-    SELECT memory_fts.path, memory_fts.scope, memory_fts.scope_id, memory_fts.type, memory_fts.body,
-           snippet(memory_fts_idx, 0, ?, ?, ?, 32) AS snippet,
-           bm25(memory_fts_idx) AS score
-    FROM memory_fts_idx
-    JOIN memory_fts ON memory_fts.id = memory_fts_idx.rowid
-    WHERE memory_fts_idx MATCH ?
-    ${whereClause}
-    ORDER BY score
-    LIMIT ?
-  `
-
-  const rows = db
-    .prepare(sql)
-    .all(SNIPPET_START, SNIPPET_END, SNIPPET_ELLIPSIS, ftsQuery, ...params, fetchLimit) as Array<{
-    path: string
-    scope: string
-    scope_id: string
-    type: string
-    body: string
-    snippet: string
-    score: number
-  }>
-
-  const mapped = rows.map((r) => ({
-    path: r.path,
-    snippet: restoreSearchSnippet(r.body, r.snippet),
-    score: -r.score,
-    scope: r.scope,
-    scope_id: r.scope_id,
-    type: r.type,
-  }))
-  if (mapped.length === 0) return []
-  const topScore = mapped[0].score
-  const cutoff = floorRatio > 0 ? topScore * floorRatio : -Infinity
-  return mapped.filter((r, i) => i === 0 || r.score >= cutoff).slice(0, limit)
-}
-
-export interface HistoryPartRecord {
-  part_id: string
-  session_id: string
-  message_id: string
-  project_id: string
-  kind: string
-  body: string
-  tool_name: string | null
-  time_created: number
-}
-
-function extractTextFromTranscriptEntry(entry: Record<string, unknown>): {
-  kind: string
-  toolName: string | null
-  body: string
-} | null {
-  const stepType = String(entry.type ?? entry.stepType ?? entry.kind ?? "")
-  const upper = stepType.toUpperCase()
-
-  // User input frames in Antigravity transcript.jsonl
-  if (upper.includes("USER_INPUT") || entry.role === "user") {
-    const ui = (entry.userInput ?? entry.user_input ?? {}) as Record<string, unknown>
-    let text = ""
-    if (typeof ui.userResponse === "string") text = ui.userResponse
-    else if (typeof entry.text === "string") text = entry.text
-    else if (typeof entry.content === "string") text = entry.content
-    else if (Array.isArray(ui.items)) {
-      text = ui.items
-        .map((it) => (typeof it === "string" ? it : String((it as Record<string, unknown>)?.text ?? "")))
-        .filter(Boolean)
-        .join("\n")
-    }
-    text = text.trim()
-    return text ? { kind: "user", toolName: null, body: text } : null
+  // When an explicit `cc` root was already reconciled by caller, prevent Memory.Service's lazy
+  // reconcile from pruning scope='cc' rows due to default cc_index=false.
+  if (input.cc || effScope === "cc") {
+    Config.setConfigOverride({ checkpoint: { memory_reconcile_on_search: false } })
   }
 
-  // Planner / assistant response frames
-  if (upper.includes("PLANNER_RESPONSE") || entry.role === "assistant") {
-    const pr = (entry.plannerResponse ?? entry.planner_response ?? {}) as Record<string, unknown>
-    const responseText =
-      (typeof pr.modifiedResponse === "string" && pr.modifiedResponse) ||
-      (typeof pr.response === "string" && pr.response) ||
-      (typeof entry.response === "string" && entry.response) ||
-      (typeof entry.text === "string" && entry.text) ||
-      (typeof entry.content === "string" && entry.content) ||
-      ""
-    if (responseText.trim()) {
-      return { kind: "assistant", toolName: null, body: responseText.trim() }
-    }
-    // Also capture tool calls listed on planner response if no visible text
-    const calls = pr.toolCalls ?? pr.tool_calls ?? entry.toolCalls ?? entry.tool_calls
-    if (Array.isArray(calls) && calls.length > 0) {
-      const names = calls
-        .map((c) => String((c as Record<string, unknown>)?.name ?? "tool"))
-        .join(", ")
-      return { kind: "tool_call", toolName: names.split(", ")[0] ?? null, body: `Tool calls: ${names}` }
-    }
-    return null
-  }
-
-  // Generic tool output / run_command / edit / file operations (includes Antigravity native type="GENERIC" entry.content)
-  const toolName =
-    (typeof entry.toolName === "string" && entry.toolName) ||
-    (typeof entry.tool_name === "string" && entry.tool_name) ||
-    (typeof entry.name === "string" && entry.name) ||
-    (stepType ? stepType.replace(/^CORTEX_STEP_TYPE_/, "").toLowerCase() : null)
-
-  const candidates: string[] = []
-  for (const key of ["commandLine", "path", "Path", "content", "text", "stdout", "output", "result", "error", "message", "summary"]) {
-    const val = entry[key]
-    if (typeof val === "string" && val.trim()) {
-      const cleaned = val
-        .replace(/^(?:Created At|Completed At):\s*[^\n]+\n?/gm, "")
-        .trim()
-      if (cleaned) candidates.push(`${key}: ${cleaned}`)
-    }
-  }
-  // Check nested step payloads (runCommand, viewFile, writeToFile, mcpTool, etc.)
-  for (const [k, v] of Object.entries(entry)) {
-    if (v && typeof v === "object" && !Array.isArray(v) && !["metadata", "timing"].includes(k)) {
-      const obj = v as Record<string, unknown>
-      for (const nk of ["commandLine", "combinedOutput", "output", "content", "path", "targetFile", "query", "result"]) {
-        const nv = obj[nk]
-        if (typeof nv === "string" && nv.trim()) {
-          candidates.push(`${k}.${nk}: ${nv.trim()}`)
-        } else if (nv && typeof nv === "object" && typeof (nv as Record<string, unknown>).full === "string") {
-          const full = String((nv as Record<string, unknown>).full).trim()
-          if (full) candidates.push(`${k}.${nk}: ${full}`)
-        }
-      }
-    }
-  }
-  if (candidates.length === 0) return null
-  return {
-    kind: "tool",
-    toolName: toolName || null,
-    body: candidates.join("\n").slice(0, 64_000),
-  }
-}
-
-export async function ingestTranscriptToHistoryDb(
-  db: Database,
-  input: {
-    convId: string
-    projectId: string
-    transcriptPath: string
-  },
-): Promise<{ ingested: number; skipped: number; lastStepIndex: number; sessionTotalRows: number }> {
-  // Prefer sibling transcript_full.jsonl over compact transcript.jsonl when available and non-empty
-  let effectivePath = input.transcriptPath
-  if (path.basename(effectivePath) === "transcript.jsonl") {
-    const fullSibling = path.join(path.dirname(effectivePath), "transcript_full.jsonl")
-    try {
-      if (fs.existsSync(fullSibling) && fs.statSync(fullSibling).size > 0) {
-        effectivePath = fullSibling
-      }
-    } catch {
-      // fallback to compact transcript.jsonl
-    }
-  }
-  const file = Bun.file(effectivePath)
-  if (!(await file.exists())) {
-    const existingCnt = (
-      db.prepare("SELECT COUNT(*) AS c FROM history_fts WHERE session_id = ?").get(input.convId) as { c: number } | null
-    )?.c ?? 0
-    return { ingested: 0, skipped: 0, lastStepIndex: -1, sessionTotalRows: existingCnt }
-  }
-
-  const stat = await fsp.stat(effectivePath)
-  const cursorKey = `v2:${effectivePath}`
-  const cursorRow = db
-    .prepare("SELECT transcript_path, last_step_index, last_file_size FROM history_ingest_cursor WHERE session_id = ?")
-    .get(input.convId) as { transcript_path: string; last_step_index: number; last_file_size: number } | null
-
-  // Force clean re-ingest once when upgrading from v1 cursor (which omitted GENERIC entry.content & step_index)
-  const sameSchemaCursor = Boolean(cursorRow && cursorRow.transcript_path === cursorKey)
-  const lastSeenStep = sameSchemaCursor ? (cursorRow?.last_step_index ?? -1) : -1
-  if (sameSchemaCursor && cursorRow && cursorRow.last_file_size === stat.size && lastSeenStep >= 0) {
-    const existingCnt = (
-      db.prepare("SELECT COUNT(*) AS c FROM history_fts WHERE session_id = ?").get(input.convId) as { c: number } | null
-    )?.c ?? 0
-    return { ingested: 0, skipped: 0, lastStepIndex: lastSeenStep, sessionTotalRows: existingCnt }
-  }
-
-  const rawText = await file.text()
-  const lines = rawText.split("\n")
-
-  const upsertPart = db.prepare(`
-    INSERT INTO history_fts(part_id, session_id, message_id, project_id, kind, body, body_idx, tool_name, time_created)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(part_id) DO UPDATE SET
-      project_id = excluded.project_id,
-      kind = excluded.kind,
-      body = excluded.body,
-      body_idx = excluded.body_idx,
-      tool_name = excluded.tool_name,
-      time_created = excluded.time_created
-  `)
-  const upsertAttachment = db.prepare(`
-    INSERT OR REPLACE INTO history_media_attachments(attachment_id, part_id, mime, url, created_at)
-    VALUES (?, ?, ?, ?, ?)
-  `)
-  const upsertCursor = db.prepare(`
-    INSERT INTO history_ingest_cursor(session_id, transcript_path, last_step_index, last_file_size, updated_at)
-    VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(session_id) DO UPDATE SET
-      transcript_path = excluded.transcript_path,
-      last_step_index = excluded.last_step_index,
-      last_file_size = excluded.last_file_size,
-      updated_at = excluded.updated_at
-  `)
-
-  let ingested = 0
-  let skipped = 0
-  let maxStep = lastSeenStep
-
-  runTransaction(db, () => {
-    for (let idx = 0; idx < lines.length; idx++) {
-      const line = lines[idx]?.trim()
-      if (!line) continue
-      let entry: Record<string, unknown>
-      try {
-        entry = JSON.parse(line) as Record<string, unknown>
-      } catch {
-        skipped++
-        continue
-      }
-
-      const stepIndex =
-        typeof entry.step_index === "number"
-          ? entry.step_index
-          : typeof entry.stepIndex === "number"
-            ? entry.stepIndex
-            : typeof entry.step === "number"
-              ? entry.step
-              : idx
-      if (stepIndex <= lastSeenStep) {
-        skipped++
-        continue
-      }
-      if (stepIndex > maxStep) maxStep = stepIndex
-
-      const extracted = extractTextFromTranscriptEntry(entry)
-      if (!extracted) {
-        skipped++
-        continue
-      }
-
-      const tsRaw =
-        entry.timestamp ??
-        entry.createdAt ??
-        (entry.metadata as Record<string, unknown> | undefined)?.createdAt
-      const timeCreated =
-        typeof tsRaw === "number"
-          ? tsRaw
-          : typeof tsRaw === "string" && !Number.isNaN(Date.parse(tsRaw))
-            ? Date.parse(tsRaw)
-            : Date.now() + stepIndex
-
-      const partId = `${input.convId}:step:${stepIndex}`
-      const messageId = `${input.convId}:msg:${stepIndex}`
-      const attachments: Array<{ id: string; mime: string; url: string }> = []
-      const displayBody = cleanDataUrls(extracted.body, attachments, "display")
-      const indexClean = cleanDataUrls(extracted.body, undefined, "index")
-      const bodyIdx = buildSearchIndexText(indexClean)
-
-      upsertPart.run(
-        partId,
-        input.convId,
-        messageId,
-        input.projectId,
-        extracted.kind,
-        displayBody,
-        bodyIdx,
-        extracted.toolName,
-        timeCreated,
+  let rawHits: MemorySearchHit[] = []
+  let formattedOutput = ""
+  try {
+    const program = Effect.gen(function* () {
+      const svc = yield* Memory.Service
+      const hits = yield* svc.search({
+        query: input.query,
+        scope: effScope,
+        scope_id: effScopeId,
+        type: input.type,
+        limit: Math.min(50, effLimit * 3),
+      })
+      const toolImpl = yield* MemoryTool.init
+      const toolRes = yield* toolImpl.execute(
+        {
+          operation: "search",
+          query: input.query,
+          scope: effScope as "global" | "projects" | "sessions" | "cc" | undefined,
+          scope_id: effScopeId,
+          type: input.type,
+          limit: effLimit,
+        },
+        { messages: [] },
       )
-      for (const att of attachments) {
-        const globalAttId = `${partId}#${att.id}`
-        upsertAttachment.run(globalAttId, partId, att.mime, att.url, timeCreated)
-      }
-      ingested++
-    }
-    upsertCursor.run(input.convId, cursorKey, maxStep, stat.size, Date.now())
-  })
+      return { rawHits: hits, formattedOutput: String(toolRes.output || "") }
+    }).pipe(Effect.provide(Memory.defaultLayer))
 
-  const totalRow = db
-    .prepare("SELECT COUNT(*) AS c FROM history_fts WHERE session_id = ?")
-    .get(input.convId) as { c: number } | null
-  return { ingested, skipped, lastStepIndex: maxStep, sessionTotalRows: totalRow?.c ?? ingested }
-}
-
-export interface HistorySearchHit {
-  part_id: string
-  session_id: string
-  message_id: string
-  project_id: string
-  kind: string
-  tool_name: string | null
-  snippet: string
-  score: number
-  time_created: number
-}
-
-function buildNormalizedHistoryFtsQuery(raw: string): { fts: string; highlightTokens: string[] } {
-  const trimmed = raw.trim()
-  if (!trimmed) return { fts: "", highlightTokens: [] }
-  const orBranches = trimmed
-    .split(/\s+OR\s+/i)
-    .map((s) => s.trim())
-    .filter(Boolean)
-  const compiledBranches: string[] = []
-  const highlightTokens: string[] = []
-  for (const branch of orBranches) {
-    const { fts } = buildHistoryFtsQuery(branch)
-    if (fts) {
-      compiledBranches.push(orBranches.length > 1 ? `(${fts})` : fts)
-    }
-    const toks = branch.toLowerCase().match(/[\p{L}\p{N}_.-]+/gu) ?? []
-    for (const t of toks) {
-      if (t.length >= 2 && t !== "or" && t !== "and") highlightTokens.push(t)
+    const res = await Effect.runPromise(program)
+    rawHits = res.rawHits
+    formattedOutput = res.formattedOutput
+  } finally {
+    if (input.cc || effScope === "cc") {
+      Config.setConfigOverride(null)
     }
   }
-  return {
-    fts: compiledBranches.join(" OR "),
-    highlightTokens: [...new Set(highlightTokens)],
+
+  // Post-filter strictly: exclude invalid/wakeup-spill artifacts & enforce project/conv isolation
+  const realRoot = resolveEpochMarkdownRoot()
+  const filtered: MemorySearchHit[] = []
+  for (const h of rawHits) {
+    const base = path.basename(h.path)
+    if (base.endsWith(".invalid.md") || base === "last-wakeup-full.md") continue
+    if (input.conv_id && h.scope === "sessions" && h.scope_id !== input.conv_id) continue
+    if (input.project && h.scope === "projects" && h.scope_id !== input.project) continue
+    if (input.project && !input.conv_id && !input.scope && h.scope === "sessions") continue
+    // Normalize symlink path `<data>/memory/...` back to canonical `<epoch-markdown>/...` for callers
+    const displayPath = h.path.startsWith(mimoLink + path.sep)
+      ? path.join(realRoot, h.path.slice(mimoLink.length + 1))
+      : h.path
+    filtered.push({ ...h, path: displayPath })
+    if (filtered.length >= effLimit) break
   }
+
+  return { hits: filtered, formattedOutput }
 }
 
-export function searchHistoryDb(
-  db: Database,
-  input: {
-    query: string
-    project_id?: string
-    session_id?: string
-    tool_name?: string
-    time_after?: number
-    time_before?: number
-    limit?: number
-  },
-): HistorySearchHit[] {
-  const { fts: ftsQuery, highlightTokens } = buildNormalizedHistoryFtsQuery(input.query)
-  if (!ftsQuery) return []
+const HistoryWriterLayer = HistoryWriter.layer.pipe(Layer.provide(Bus.defaultLayer))
 
-  const limit = Math.min(Math.max(input.limit ?? 10, 1), 50)
-  const fetchLimit = Math.min(limit * 3, 120)
-  const conditions: string[] = []
-  const params: Array<string | number> = []
-
-  if (input.project_id) {
-    conditions.push("history_fts.project_id = ?")
-    params.push(input.project_id)
-  }
-  if (input.session_id) {
-    conditions.push("history_fts.session_id = ?")
-    params.push(input.session_id)
-  }
-  if (input.tool_name) {
-    conditions.push("history_fts.tool_name = ?")
-    params.push(input.tool_name)
-  }
-  if (input.time_after !== undefined) {
-    conditions.push("history_fts.time_created >= ?")
-    params.push(input.time_after)
-  }
-  if (input.time_before !== undefined) {
-    conditions.push("history_fts.time_created <= ?")
-    params.push(input.time_before)
-  }
-  const whereClause = conditions.length ? `AND ${conditions.join(" AND ")}` : ""
-
-  const sql = `
-    SELECT history_fts.part_id, history_fts.session_id, history_fts.message_id,
-           history_fts.project_id, history_fts.kind, history_fts.tool_name,
-           history_fts.time_created, history_fts.body AS body_full,
-           bm25(history_fts_idx) AS score
-    FROM history_fts_idx
-    CROSS JOIN history_fts ON history_fts.rowid = history_fts_idx.rowid
-    WHERE history_fts_idx MATCH ?
-      ${whereClause}
-    ORDER BY score
-    LIMIT ?
-  `
-
-  const rows = db.prepare(sql).all(ftsQuery, ...params, fetchLimit) as Array<{
-    part_id: string
-    session_id: string
-    message_id: string
-    project_id: string
-    kind: string
-    tool_name: string | null
-    time_created: number
-    body_full: string
-    score: number
-  }>
-
-  const seen = new Set<string>()
-  const hits: HistorySearchHit[] = []
-
-  for (const r of rows) {
-    const pid = basePartId(r.part_id)
-    if (seen.has(pid)) continue
-    seen.add(pid)
-    const lowerBody = r.body_full.toLowerCase()
-    let matchIdx = -1
-    for (const tok of highlightTokens) {
-      const i = lowerBody.indexOf(tok)
-      if (i >= 0) {
-        matchIdx = i
-        break
-      }
-    }
-    let start = Math.max(0, (matchIdx >= 0 ? matchIdx : 0) - 180)
-    if (start > 0) {
-      // Snap forward to next whitespace/newline boundary so we never chop the first character of a word
-      const ws = r.body_full.slice(start, start + 40).search(/\s/)
-      if (ws >= 0) start += ws + 1
-    }
-    const slice = r.body_full.slice(start, start + 900)
-    hits.push({
-      part_id: pid,
-      session_id: r.session_id,
-      message_id: r.message_id,
-      project_id: r.project_id,
-      kind: r.kind,
-      tool_name: r.tool_name,
-      snippet: summarizeHistoryText(slice),
-      score: -r.score,
-      time_created: r.time_created,
-    })
-    if (hits.length >= limit) break
-  }
-  return hits
-}
-
-export function aroundHistoryDb(
-  db: Database,
-  input: { message_id: string; before?: number; after?: number },
-): { session_id: string; messages: Array<HistoryPartRecord & { matched: boolean }> } {
-  const anchor = db
-    .prepare("SELECT session_id, part_id, time_created FROM history_fts WHERE message_id = ? LIMIT 1")
-    .get(input.message_id) as { session_id: string; part_id: string; time_created: number } | null
-  if (!anchor) return { session_id: "", messages: [] }
-
-  const before = Math.max(0, Math.min(input.before ?? 5, 30))
-  const after = Math.max(0, Math.min(input.after ?? 5, 30))
-
-  const prevRows =
-    before > 0
-      ? (db
-          .prepare(
-            `SELECT part_id, session_id, message_id, project_id, kind, body, tool_name, time_created
-             FROM history_fts
-             WHERE session_id = ? AND (time_created < ? OR (time_created = ? AND part_id < ?))
-             ORDER BY time_created DESC, part_id DESC LIMIT ?`,
-          )
-          .all(anchor.session_id, anchor.time_created, anchor.time_created, anchor.part_id, before) as HistoryPartRecord[])
-      : []
-
-  const selfRows = db
-    .prepare(
-      `SELECT part_id, session_id, message_id, project_id, kind, body, tool_name, time_created
-       FROM history_fts
-       WHERE session_id = ? AND message_id = ?
-       ORDER BY time_created ASC, part_id ASC`,
-    )
-    .all(anchor.session_id, input.message_id) as HistoryPartRecord[]
-
-  const nextRows =
-    after > 0
-      ? (db
-          .prepare(
-            `SELECT part_id, session_id, message_id, project_id, kind, body, tool_name, time_created
-             FROM history_fts
-             WHERE session_id = ? AND (time_created > ? OR (time_created = ? AND part_id > ?))
-             ORDER BY time_created ASC, part_id ASC LIMIT ?`,
-          )
-          .all(anchor.session_id, anchor.time_created, anchor.time_created, anchor.part_id, after) as HistoryPartRecord[])
-      : []
-
-  const combined = [...prevRows.reverse(), ...selfRows, ...nextRows]
-  return {
-    session_id: anchor.session_id,
-    messages: combined.map((m) => ({ ...m, matched: m.message_id === input.message_id })),
-  }
-}
-
-export function getHistoryPartDb(
-  db: Database,
-  input: { part_id: string; offset?: number; length?: number },
-): {
-  part_id: string
-  session_id: string
-  message_id: string
-  kind: string
-  tool_name: string | null
-  time_created: number
-  text: string
-  offset: number
-  length: number
-  total_length: number
-  has_more: boolean
-  attachments: Array<{ attachment_id: string; mime: string }>
-} | null {
-  const row = db
-    .prepare(
-      `SELECT part_id, session_id, message_id, project_id, kind, body, tool_name, time_created
-       FROM history_fts WHERE part_id = ?`,
-    )
-    .get(input.part_id) as HistoryPartRecord | null
-  if (!row) return null
-  const offset = Math.max(0, input.offset ?? 0)
-  const length = Math.max(1, Math.min(input.length ?? 4000, 32000))
-  const text = row.body.slice(offset, offset + length)
-  const attachments = db
-    .prepare("SELECT attachment_id, mime FROM history_media_attachments WHERE part_id = ?")
-    .all(row.part_id) as Array<{ attachment_id: string; mime: string }>
-
-  return {
-    part_id: row.part_id,
-    session_id: row.session_id,
-    message_id: row.message_id,
-    kind: row.kind,
-    tool_name: row.tool_name,
-    time_created: row.time_created,
-    text,
-    offset,
-    length: text.length,
-    total_length: row.body.length,
-    has_more: offset + text.length < row.body.length,
-    attachments,
-  }
-}
-
-export function getCheckpointWatermark(
-  db: Database,
-  convId: string,
-): {
-  conv_id: string
-  project_id: string
-  last_checkpoint_step: number
-  checkpoint_count: number
-  last_threshold: number
-  last_mode: string
-  last_sha16: string
-  last_written_at_ms: number
-} | null {
-  return (
-    (db
-      .prepare("SELECT * FROM epoch_checkpoint_state WHERE conv_id = ?")
-      .get(convId) as {
-      conv_id: string
-      project_id: string
-      last_checkpoint_step: number
-      checkpoint_count: number
-      last_threshold: number
-      last_mode: string
-      last_sha16: string
-      last_written_at_ms: number
-    } | null) ?? null
+export async function initHistoryWriterService(): Promise<void> {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const writer = yield* HistoryWriter.Service
+        yield* writer.init()
+      }).pipe(Effect.provide(HistoryWriterLayer)),
+    ),
   )
 }
 
-export function advanceCheckpointWatermark(
-  db: Database,
-  input: {
-    convId: string
-    projectId: string
-    step: number
-    threshold: number
-    mode: string
-    sha16: string
-  },
-): void {
-  runTransaction(db, () => {
-    db.prepare(`
-      INSERT INTO epoch_checkpoint_state(
-        conv_id, project_id, last_checkpoint_step, checkpoint_count,
-        last_threshold, last_mode, last_sha16, last_written_at_ms
-      ) VALUES (?, ?, ?, 1, ?, ?, ?, ?)
-      ON CONFLICT(conv_id) DO UPDATE SET
-        project_id = excluded.project_id,
-        last_checkpoint_step = MAX(epoch_checkpoint_state.last_checkpoint_step, excluded.last_checkpoint_step),
-        checkpoint_count = epoch_checkpoint_state.checkpoint_count + 1,
-        last_threshold = excluded.last_threshold,
-        last_mode = excluded.last_mode,
-        last_sha16 = excluded.last_sha16,
-        last_written_at_ms = excluded.last_written_at_ms
-    `).run(
-      input.convId,
-      input.projectId,
-      input.step,
-      input.threshold,
-      input.mode,
-      input.sha16,
-      Date.now(),
-    )
-  })
+export async function ingestTranscriptToHistoryDb(
+  _db: BunSqlite | null,
+  input: { root?: string; convId: string; projectId: string; transcriptPath: string; worktree?: string; fullReset?: boolean },
+): Promise<TranscriptSyncResult> {
+  if (input.root) normalizeScopeRoot(input.root)
+  setActiveProject(input.projectId, input.worktree)
+
+  // BUG-9 fix: Keep upstream `history/writer.ts` (`History.Writer` + `history/resolve.ts::makeResolver`)
+  // fiber ALIVE inside the same Effect.scoped block as transcript sync, emit real `PartUpdated` events
+  // through `Bus`, and await queue convergence into `history_fts` before closing the scope.
+  return await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const writer = yield* HistoryWriter.Service
+        yield* writer.init()
+
+        const syncRes = syncTranscriptToTrajectoryDb({
+          sessionId: input.convId,
+          projectId: input.projectId,
+          transcriptPath: input.transcriptPath,
+          worktree: input.worktree,
+          fullReset: input.fullReset,
+          deferHistoryToWriter: true,
+        })
+
+        const emitted = syncRes.emittedParts ?? []
+        if (syncRes.ok && emitted.length > 0) {
+          const expectedIds: string[] = []
+          for (const item of emitted) {
+            if (extractHistoryPart(item.part, item.role)) {
+              expectedIds.push(item.part.id)
+            }
+            emitBusEventSync("message.part.updated", { part: item.part, time: item.time })
+          }
+          if (expectedIds.length > 0) {
+            const rawDb = Database.Client().$client
+            const placeholders = expectedIds.map(() => "?").join(",")
+            const checkStmt = rawDb.prepare(`SELECT COUNT(*) AS cnt FROM history_fts WHERE part_id IN (${placeholders})`)
+            for (let attempt = 0; attempt < 200; attempt++) {
+              const row = checkStmt.get(...expectedIds) as { cnt: number } | null
+              if ((row?.cnt ?? 0) >= expectedIds.length) break
+              yield* Effect.sleep("5 millis")
+            }
+          }
+          // Recompute accurate counts after live History.Writer fiber finishes indexing
+          const rawDb = Database.Client().$client
+          const counts = rawDb
+            .prepare(
+              "SELECT COUNT(*) AS tot, SUM(CASE WHEN tool_name = 'generic' THEN 1 ELSE 0 END) AS gen FROM history_fts WHERE session_id = ? AND tool_name IS NOT NULL",
+            )
+            .get(syncRes.sessionId) as { tot: number; gen: number | null }
+          const tot = counts?.tot ?? 0
+          const gen = counts?.gen ?? 0
+          syncRes.historyRowsUpserted = Math.max(syncRes.historyRowsUpserted, expectedIds.length)
+          syncRes.toolRowsTotal = tot
+          syncRes.toolRowsGeneric = gen
+          syncRes.genericRatioPct = tot > 0 ? Math.round((1000 * gen) / tot) / 10 : 0
+        }
+
+        // Also exercise upstream history/import.ts::indexImportedParts for any bulk imported parts
+        if (syncRes.ok && syncRes.partsUpserted > 64) {
+          const db = Database.Client()
+          const recentIds = db.$client
+            .prepare("SELECT id FROM part WHERE session_id = ? ORDER BY time_created DESC LIMIT 64")
+            .all(input.convId) as Array<{ id: string }>
+          if (recentIds.length > 0) {
+            indexImportedParts(
+              db,
+              recentIds.map((r) => r.id),
+            )
+          }
+        }
+        // Never bloat CLI JSON payloads with raw emittedParts blobs once History.Writer has indexed them
+        delete syncRes.emittedParts
+        return syncRes
+      }).pipe(Effect.provide(HistoryWriterLayer)),
+    ),
+  )
 }
 
-export function computeFileSha256(filePath: string): string {
-  const bytes = fs.readFileSync(filePath)
-  return createHash("sha256").update(bytes).digest("hex")
+const HistoryToolsLayer = Layer.mergeAll(History.defaultLayer, Provider.defaultLayer, Bus.defaultLayer)
+
+export async function queryHistoryService(input: {
+  root: string
+  mode: "search" | "around" | "get"
+  query?: string
+  project_id?: string
+  session_id?: string
+  tool_name?: string
+  message_id?: string
+  part_id?: string
+  attachment?: string
+  before?: number
+  after?: number
+  offset?: number
+  length?: number
+  limit?: number
+}): Promise<{ ok: boolean; code?: string; data: Record<string, unknown>; formattedOutput?: string }> {
+  normalizeScopeRoot(input.root)
+  if (input.project_id) setActiveProject(input.project_id)
+  getTrajectoryDb()
+
+  const program = Effect.gen(function* () {
+    const svc = yield* History.Service
+    const toolImpl = yield* HistoryTool.init
+    const ctx = { messages: [], extra: { model: Provider.defaultModel() } }
+
+    if (input.mode === "search") {
+      const scope: "project" | "global" = input.project_id ? "project" : "global"
+      const rawQ = (input.query || "").trim()
+      const branches = rawQ.includes(" OR ")
+        ? rawQ.split(/\s+OR\s+/).map((b) => b.trim()).filter(Boolean)
+        : [rawQ]
+      const seenParts = new Set<string>()
+      const mergedHits: Array<Record<string, unknown>> = []
+      const lim = input.limit ?? 10
+      for (const bq of branches) {
+        if (!bq) continue
+        const subHits = yield* svc.search({
+          query: bq,
+          scope,
+          session_id: input.session_id || undefined,
+          tool_name: input.tool_name || undefined,
+          limit: lim,
+        })
+        for (const h of subHits) {
+          const pid = String((h as Record<string, unknown>).part_id || "")
+          if (pid && seenParts.has(pid)) continue
+          if (pid) seenParts.add(pid)
+          mergedHits.push(h as unknown as Record<string, unknown>)
+        }
+      }
+      mergedHits.sort((a, b) => Number(b.score || 0) - Number(a.score || 0))
+      const hits = mergedHits.slice(0, lim)
+      const toolOut = yield* toolImpl.execute(
+        {
+          operation: "search",
+          query: branches[0] || rawQ,
+          scope,
+          session_id: input.session_id || undefined,
+          tool_name: input.tool_name || undefined,
+          limit: lim,
+        },
+        ctx,
+      )
+      return { ok: true, data: { mode: "search", query: rawQ, count: hits.length, hits }, formattedOutput: String(toolOut.output || "") }
+    }
+
+    if (input.mode === "around") {
+      let targetMsgId = input.message_id || ""
+      let res = yield* svc.around({
+        message_id: targetMsgId,
+        before: input.before ?? 5,
+        after: input.after ?? 5,
+      })
+      let aliasUsed = ""
+      if ((!res.messages || res.messages.length === 0) && targetMsgId.includes(":msg:")) {
+        const mAlias = targetMsgId.match(/^(.+):msg:(\d+)$/)
+        if (mAlias) {
+          const candId = `msg_${sessionKeyPrefix(mAlias[1])}_${String(Number(mAlias[2])).padStart(7, "0")}`
+          const res2 = yield* svc.around({
+            message_id: candId,
+            before: input.before ?? 5,
+            after: input.after ?? 5,
+          })
+          if (res2.messages && res2.messages.length > 0) {
+            aliasUsed = targetMsgId
+            targetMsgId = candId
+            res = res2
+          }
+        }
+      }
+      const toolOut = yield* toolImpl.execute(
+        {
+          operation: "around",
+          message_id: targetMsgId,
+          before: input.before ?? 5,
+          after: input.after ?? 5,
+        },
+        ctx,
+      )
+      const rawDb = Database.Client().$client
+      const boundedMessages = (res.messages || []).map((m: Record<string, unknown>) => {
+        const parts = Array.isArray(m.parts) ? (m.parts as Array<Record<string, unknown>>) : []
+        const rawPieces: string[] = []
+        let hadOmitted = false
+        for (const p of parts) {
+          const txt = typeof p.text === "string" ? p.text : ""
+          const out = typeof p.output === "string" ? p.output : ""
+          const body = typeof p.body === "string" ? p.body : ""
+          const piece = txt || out || body
+          if (piece.includes("[large field omitted") && typeof p.part_id === "string") {
+            hadOmitted = true
+            const row = rawDb.prepare("SELECT data FROM part WHERE id = ?").get(p.part_id) as { data?: string } | null
+            if (row && typeof row.data === "string") {
+              try {
+                const parsed = JSON.parse(row.data) as Record<string, unknown>
+                const full =
+                  typeof parsed.text === "string"
+                    ? parsed.text
+                    : typeof (parsed.state as Record<string, unknown> | undefined)?.output === "string"
+                      ? String((parsed.state as Record<string, unknown>).output)
+                      : piece
+                rawPieces.push(full)
+                continue
+              } catch (err) {
+                console.error("[sqlite-driver] around part JSON parse error:", err)
+              }
+            }
+          }
+          if (piece) rawPieces.push(piece)
+        }
+        const rawBody = rawPieces.join("\n")
+        const totalLength = rawBody.length
+        const truncated = hadOmitted || totalLength > 1200
+        const body =
+          totalLength > 1200
+            ? `${rawBody.slice(0, 560)}\n... [${totalLength - 1120} chars omitted — use mode=get] ...\n${rawBody.slice(-560)}`
+            : rawBody
+        const mid = String(m.id ?? m.message_id ?? "")
+        const isMatched = mid === targetMsgId
+        return {
+          ...m,
+          message_id: isMatched && aliasUsed ? aliasUsed : mid,
+          canonical_message_id: mid,
+          matched: isMatched,
+          body,
+          truncated,
+          total_length: totalLength,
+        }
+      })
+      return {
+        ok: true,
+        data: { mode: "around", session_id: res.session_id, messages: boundedMessages },
+        formattedOutput: String(toolOut.output || ""),
+      }
+    }
+
+    if (input.mode === "get") {
+      const res = yield* svc.get({
+        part_id: input.part_id || "",
+        offset: input.offset ?? 0,
+        length: input.length ?? 4000,
+      })
+      if (!res) {
+        return { ok: false, code: "HISTORY_PART_NOT_FOUND", data: { mode: "get", part_id: input.part_id || "" } }
+      }
+      const toolOut = yield* toolImpl.execute(
+        {
+          operation: "get",
+          part_id: input.part_id || "",
+          attachment: input.attachment || undefined,
+          offset: input.offset ?? 0,
+          length: input.length ?? 4000,
+        },
+        ctx,
+      )
+      return {
+        ok: true,
+        data: { mode: "get", part_id: input.part_id, attachment: input.attachment || undefined, ...res },
+        formattedOutput: String(toolOut.output || ""),
+      }
+    }
+
+    return { ok: false, code: "UNKNOWN_HISTORY_MODE", data: { mode: input.mode } }
+  }).pipe(Effect.provide(HistoryToolsLayer))
+
+  return await Effect.runPromise(program)
 }
+
+export async function loadVerbatimToolDescriptions(): Promise<{
+  memoryDescription: string
+  historyDescription: string
+  actorCheckpointClause: string
+}> {
+  const coreDir = import.meta.dir
+  const memBase = fs.readFileSync(path.join(coreDir, "tool", "memory.txt"), "utf-8")
+  const memCkpt = fs.readFileSync(path.join(coreDir, "tool", "memory.checkpoint.txt"), "utf-8")
+  const histDesc = fs.readFileSync(path.join(coreDir, "tool", "history.txt"), "utf-8")
+  const actorClause = fs.readFileSync(path.join(coreDir, "tool", "actor.checkpoint.txt"), "utf-8")
+  return {
+    memoryDescription: withCheckpointDescription(memBase, memCkpt),
+    historyDescription: histDesc,
+    actorCheckpointClause: actorClause,
+  }
+}
+
+export function loadSubagentActorClause(): string {
+  return fs.readFileSync(path.join(import.meta.dir, "tool", "actor.checkpoint.txt"), "utf-8").trim()
+}
+
+export function ensureSessionTemplatesSync(root: string, convId: string, projectId: string): {
+  checkpointFile: string
+  memoryFile: string
+  notesFile: string
+} {
+  normalizeScopeRoot(root)
+  const sid = SessionID.make(convId)
+  const pid = ProjectID.make(projectId)
+  const cp = checkpointPath(sid)
+  const mp = memoryPath(pid)
+  const np = notesPath(sid)
+  for (const [p, tmpl] of [
+    [cp, CHECKPOINT_TEMPLATE],
+    [mp, MEMORY_TEMPLATE],
+    [np, NOTES_TEMPLATE],
+  ] as const) {
+    if (!fs.existsSync(p)) {
+      atomicWriteFileSync(p, tmpl)
+    }
+  }
+  return { checkpointFile: cp, memoryFile: mp, notesFile: np }
+}
+
+export { resetDatabaseCache, progressPath, notesPath, checkpointPath, memoryPath, NOTES_TEMPLATE }

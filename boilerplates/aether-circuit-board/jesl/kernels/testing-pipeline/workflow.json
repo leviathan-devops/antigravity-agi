@@ -1,0 +1,157 @@
+{
+  "$schema": "trident-workflow-v1",
+  "meta": {
+    "name": "testing-pipeline",
+    "tier": 1,
+    "description": "The JESL testing machine: proves a target through Layer 0 (evaluator truth: tsc + focused vitest) → Layer 1 (cast truth: a known-good card casts green) → Layer 2 (behavioral truth: production-shaped cast) with per-layer gates, a journaled receipt, and a hash-chained run. Fixture vars (--in) carry the layer commands under the shell-exec inbound keys cmd/command/input."
+  },
+  "nodes": [
+    {
+      "id": "seed",
+      "type": "gate"
+    },
+    {
+      "id": "holder",
+      "type": "gate",
+      "config": {
+        "asserts": []
+      }
+    },
+    {
+      "id": "l0",
+      "type": "shell-exec",
+      "config": {
+        "timeoutMs": 180000,
+        "maxOutputBytes": 65536
+      }
+    },
+    {
+      "id": "l0gate",
+      "type": "gate",
+      "config": {
+        "asserts": [
+          {
+            "path": "$.exitCode",
+            "op": "eq",
+            "value": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "l1",
+      "type": "shell-exec",
+      "config": {
+        "timeoutMs": 300000,
+        "maxOutputBytes": 65536
+      }
+    },
+    {
+      "id": "l1gate",
+      "type": "gate",
+      "config": {
+        "asserts": [
+          {
+            "path": "$.output",
+            "op": "matches",
+            "value": "^\\{\\n  \"verdict\": \"PASS\""
+          }
+        ]
+      }
+    },
+    {
+      "id": "l2",
+      "type": "shell-exec",
+      "config": {
+        "timeoutMs": 300000,
+        "maxOutputBytes": 65536
+      }
+    },
+    {
+      "id": "l2gate",
+      "type": "gate",
+      "config": {
+        "asserts": [
+          {
+            "path": "$.stdout",
+            "op": "matches",
+            "value": "^\\{\\n  \"verdict\": \"PASS\""
+          }
+        ]
+      }
+    },
+    {
+      "id": "receipt",
+      "type": "triplet-writer",
+      "config": {
+        "triplet": {
+          "pattern": "testing-pipeline.receipt",
+          "state": "RECORDED",
+          "anchor": "testing-pipeline:l0-l2-recorded"
+        }
+      }
+    },
+    {
+      "id": "sink",
+      "type": "journal-sink"
+    }
+  ],
+  "edges": [
+    {
+      "from": "seed",
+      "to": "holder",
+      "via": "gate.seed"
+    },
+    {
+      "from": "holder",
+      "to": "l0",
+      "via": "cmd"
+    },
+    {
+      "from": "holder",
+      "to": "l1",
+      "via": "command"
+    },
+    {
+      "from": "holder",
+      "to": "l2",
+      "via": "input"
+    },
+    {
+      "from": "l0",
+      "to": "l0gate",
+      "via": "exitCode"
+    },
+    {
+      "from": "l1",
+      "to": "l1gate",
+      "via": "output"
+    },
+    {
+      "from": "l2",
+      "to": "l2gate",
+      "via": "stdout"
+    },
+    {
+      "from": "l0gate",
+      "to": "receipt",
+      "via": "gate.l0gate"
+    },
+    {
+      "from": "l1gate",
+      "to": "receipt",
+      "via": "gate.l1gate"
+    },
+    {
+      "from": "l2gate",
+      "to": "receipt",
+      "via": "gate.l2gate"
+    },
+    {
+      "from": "receipt",
+      "to": "sink",
+      "via": "data"
+    }
+  ],
+  "vars": {}
+}

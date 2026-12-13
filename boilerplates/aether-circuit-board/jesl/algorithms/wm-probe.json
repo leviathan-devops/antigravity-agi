@@ -1,0 +1,46 @@
+{
+  "$schema": "trident-workflow-v1",
+  "meta": { "name": "wm-probe", "tier": 1, "description": "FIX-1 probe: workflow-machine must REALLY execute child nodes (evidence patterns gate.assert / math-eval, never executor.invoke)" },
+  "nodes": [
+    { "id": "seed", "type": "gate" },
+    {
+      "id": "sub",
+      "type": "workflow-machine",
+      "config": {
+        "workflow": {
+          "$schema": "trident-workflow-v1",
+          "meta": { "name": "wm-probe-child", "tier": 1 },
+          "nodes": [
+            { "id": "child-seed", "type": "gate" },
+            { "id": "child-math", "type": "math-eval", "config": {
+                "env": { "outputs": ["a", "b"], "pairs": ["x"] },
+                "expr": { "_tag": "lte",
+                  "left": { "_tag": "card", "expr": { "_tag": "var", "name": "outputs" } },
+                  "right": { "_tag": "mul", "left": { "_tag": "literal", "value": 2 }, "right": { "_tag": "card", "expr": { "_tag": "var", "name": "pairs" } } } } }
+            },
+            { "id": "child-triplet", "type": "triplet-writer", "config": { "triplet": { "pattern": "wmprobe.child", "state": "PASS", "anchor": "wm-probe-child:real-execution" } } }
+          ],
+          "edges": [
+            { "from": "child-seed", "to": "child-math", "via": "seed" },
+            { "from": "child-math", "to": "child-triplet", "via": "math" }
+          ],
+          "vars": {}
+        }
+      }
+    },
+    {
+      "id": "assert-sub",
+      "type": "gate",
+      "config": { "asserts": [{ "path": "$.verdict", "op": "eq", "value": "PASS" }] }
+    },
+    { "id": "receipt", "type": "triplet-writer", "config": { "triplet": { "pattern": "wmprobe.parent", "state": "PASS", "anchor": "wm-probe:child-executed" } } },
+    { "id": "sink", "type": "journal-sink" }
+  ],
+  "edges": [
+    { "from": "seed", "to": "sub", "via": "seed" },
+    { "from": "sub", "to": "assert-sub", "via": "verdict" },
+    { "from": "assert-sub", "to": "receipt", "via": "gate" },
+    { "from": "receipt", "to": "sink", "via": "data" }
+  ],
+  "vars": {}
+}

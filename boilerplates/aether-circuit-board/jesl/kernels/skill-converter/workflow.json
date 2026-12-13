@@ -1,0 +1,39 @@
+{
+  "$schema": "trident-workflow-v1",
+  "meta": { "name": "skill-converter", "tier": 1, "description": "Skill .md in -> E2E JESL machine out (PATH B: tier-1 constrained format, deterministic parser), recursively validated in-process" },
+  "nodes": [
+    { "id": "seed", "type": "gate" },
+    {
+      "id": "convert",
+      "type": "shell-exec",
+      "config": {
+        "cmd": "bun run kernels/skill-converter/convert.ts kernels/skill-converter/fixtures/skill-conforming.md",
+        "timeoutMs": 30000
+      }
+    },
+    {
+      "id": "validate",
+      "type": "workflow-machine",
+      "config": { "workflowKey": "stdout" }
+    },
+    {
+      "id": "assert-sub",
+      "type": "gate",
+      "config": { "asserts": [{ "path": "$.verdict", "op": "eq", "value": "PASS" }] }
+    },
+    {
+      "id": "receipt",
+      "type": "triplet-writer",
+      "config": { "triplet": { "pattern": "skill-converter.built", "state": "PASS", "anchor": "skill-converter:recursive-cast-green" } }
+    },
+    { "id": "sink", "type": "journal-sink" }
+  ],
+  "edges": [
+    { "from": "seed", "to": "convert", "via": "seed" },
+    { "from": "convert", "to": "validate", "via": "stdout" },
+    { "from": "validate", "to": "assert-sub", "via": "verdict" },
+    { "from": "assert-sub", "to": "receipt", "via": "gate" },
+    { "from": "receipt", "to": "sink", "via": "data" }
+  ],
+  "vars": {}
+}

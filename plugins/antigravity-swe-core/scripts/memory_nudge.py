@@ -22,6 +22,7 @@ Implements ANTIGRAVITY_SMART_MEMORY_NUDGE_BLUEPRINT_v1.0.md:
       * Writes telemetry row to `memory_nudges`.
 """
 from __future__ import annotations
+import sys
 
 import json
 import re
@@ -117,7 +118,8 @@ def build_turn_delta(transcript_path: str | Path, last_user_input: str = "") -> 
             o = json.loads(ln)
             if isinstance(o, dict):
                 objs.append(o)
-        except Exception:
+        except Exception as _exc:
+            sys.stderr.write(f"[memory_nudge] build_turn_delta: {type(_exc).__name__}: {_exc}\n")
             continue
 
     if not objs:

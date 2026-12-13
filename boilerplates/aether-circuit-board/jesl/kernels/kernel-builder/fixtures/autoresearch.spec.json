@@ -1,0 +1,103 @@
+{
+  "expectedCount": 1,
+  "kernels": [
+    {
+      "name": "autoresearch",
+      "kind": "tier2-llm",
+      "tier": 2,
+      "caps": ["Shell", "Fs", "Llm"],
+      "driver": "research-live",
+      "description": "Parallel desks to LLM synthesis to mechanical verify to evidence triplets. Born by the Master Kernel.",
+      "blueprint": {
+        "nodes": [
+          {
+            "id": "seed",
+            "kind": "gate",
+            "config": {
+              "asserts": [{ "path": "$.question", "op": "matches", "value": ".+" }]
+            }
+          },
+          { "id": "desk-context", "kind": "pipeline", "config": {} },
+          { "id": "desk-evidence", "kind": "pipeline", "config": {} },
+          { "id": "desk-architecture", "kind": "pipeline", "config": {} },
+          {
+            "id": "synthesis",
+            "kind": "prompt",
+            "config": {
+              "mode": "llm",
+              "system": "You are the Autoresearch synthesis desk. Emit JSON only. Grammar: {answer:string, xrefs:string[], open:string[]}. xrefs entries MUST contain a colon. Never emit [FILL].",
+              "prompt": "Question: ${question}\nDesk current: context=${context} evidence=${evidence} architecture=${architecture}\nProduce the FINDING object."
+            },
+            "bracket": {
+              "contract": "json",
+              "repair": { "target": "json", "max": 2 },
+              "confidenceFloor": 0.85
+            }
+          },
+          {
+            "id": "verify",
+            "kind": "gate",
+            "config": {
+              "asserts": [
+                { "path": "$.output", "op": "matches", "value": ".+" },
+                { "path": "$.output", "op": "matches", "value": ":" },
+                { "path": "$.output", "op": "matches", "value": "^(?!.*\\[FILL\\]).*" }
+              ]
+            }
+          },
+          {
+            "id": "prove",
+            "kind": "triplet-writer",
+            "config": {
+              "triplet": {
+                "pattern": "research-finding",
+                "state": "PASS",
+                "anchor": "autoresearch:finding"
+              }
+            }
+          },
+          { "id": "sink", "kind": "journal-sink" }
+        ],
+        "edges": [
+          { "from": "seed", "to": "desk-context", "via": "seed" },
+          { "from": "seed", "to": "desk-evidence", "via": "seed" },
+          { "from": "seed", "to": "desk-architecture", "via": "seed" },
+          { "from": "desk-context", "to": "synthesis", "via": "context" },
+          { "from": "desk-evidence", "to": "synthesis", "via": "evidence" },
+          { "from": "desk-architecture", "to": "synthesis", "via": "architecture" },
+          { "from": "synthesis", "to": "verify", "via": "output" },
+          { "from": "verify", "to": "prove", "via": "gate" },
+          { "from": "prove", "to": "sink", "via": "data" }
+        ],
+        "vars": { "question": "" },
+        "fixtures": {
+          "golden": {
+            "vars": { "question": "What is the FINDING grammar contract?" },
+            "expect": "PASS"
+          },
+          "negatives": [
+            {
+              "name": "empty-question",
+              "vars": { "question": "" },
+              "expect": "FAIL",
+              "at": "seed"
+            },
+            {
+              "name": "fill-answer",
+              "vars": { "question": "What is the FINDING grammar contract?" },
+              "mock": "llm-returns-[FILL]",
+              "expect": "FAIL",
+              "at": "verify"
+            }
+          ]
+        }
+      },
+      "skill": {
+        "trigger": "/research <question>",
+        "inputs": "question, reading_order",
+        "outputs": "synthesis JSON, triplet rows, sealed journal",
+        "when": "run a bounded autonomous research loop with mechanical verify"
+      }
+    }
+  ]
+}

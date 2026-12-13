@@ -26,32 +26,17 @@ import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HOME = homedir();
-function _resolveBin(name, fallback) {
-  const r = spawnSync("which", [name], { encoding: "utf8" });
-  const found = (r.stdout || "").trim().split("\n")[0];
-  return found && existsSync(found) ? found : fallback;
-}
-function _resolveDataRoot() {
-  if (process.env.AGY_DATA_ROOT) return process.env.AGY_DATA_ROOT;
-  try {
-    const cfgp = join(HOME, ".antigravity-agi", "config.json");
-    if (existsSync(cfgp)) {
-      const cfg = JSON.parse(readFileSync(cfgp, "utf8"));
-      if (cfg?.data_root) return String(cfg.data_root);
-    }
-  } catch {}
-  return join(HOME, ".antigravity-agi", "data");
-}
+const DATA_ROOT = process.env.AGY_DATA_ROOT || join(HOME, ".antigravity-agi", "data");
 const RENDER_PANE_PY = resolve(HERE, "ct-render-pane.py");
 const VALIDATE_STANDALONE_PY = resolve(HERE, "validate_standalone_plugin.py");
 const SCHEMA_MOCK_MCP_PY = resolve(HERE, "schema_mock_mcp.py");
 const FAULT_PROXY_PY = resolve(HERE, "systemone_fault_proxy.py");
-const HOST_PLUGINS_DIR = join(HOME, ".gemini", "config", "plugins");
+const HOST_PLUGINS_DIR = process.env.AGY_PLUGINS_ROOT || join(HOME, ".gemini", "config", "plugins");
 const HOST_MCP_SCHEMAS_DIR = join(HOME, ".gemini", "antigravity", "mcp");
-const STATE_ROOT = process.env.AGY_CT_STATE_ROOT || join(_resolveDataRoot(), "state", "agy-ct");
-const HOST_AGY_BIN = _resolveBin("agy", join(HOME, ".local", "bin", "agy"));
-const HOST_NODE_BIN = process.execPath || _resolveBin("node", "/usr/bin/node");
-const HOST_BUN_BIN = _resolveBin("bun", join(HOME, ".bun", "bin", "bun"));
+const STATE_ROOT = join(DATA_ROOT, "state", "agy-ct");
+const HOST_AGY_BIN = process.env.AGY_BIN || join(HOME, ".local", "bin", "agy");
+const HOST_NODE_BIN = process.execPath || join(HOME, ".local", "bin", "node");
+const HOST_BUN_BIN = process.env.BUN_BIN || join(HOME, ".bun", "bin", "bun");
 const DEFAULT_MODEL = "gemini-4-hydrogen-medium";
 const DEFAULT_EFFORT = "medium";
 const DEFAULT_TMUX_SESSION = "agy-test";
@@ -768,7 +753,7 @@ export async function executeAction(params) {
           });
           mirroredHostPlugins.push(`${entry}:full`);
         } else {
-          // Mirror manifest (plugin.json) so host plugin presence checks (canvas-app, example-dashboard, etc.) match live host 1:1
+          // Mirror manifest (plugin.json) so host plugin presence checks (sampleapp, sampleapp-dashboard, etc.) match live host 1:1
           mkdirSync(dstDir, { recursive: true });
           const pj = join(hDir, "plugin.json");
           if (existsSync(pj)) cpSync(pj, join(dstDir, "plugin.json"), { force: true });
@@ -851,7 +836,7 @@ export async function executeAction(params) {
       deployedHashes = collectHashes(dst);
     }
 
-    // Optional host-mirrored stub plugins (e.g. "canvas-app") so plugin-presence checks match live host
+    // Optional host-mirrored stub plugins (e.g. "sampleapp") so plugin-presence checks match live host
     const stubList = String(params?.sandboxStubPlugins || "")
       .split(",")
       .map((s) => s.trim().replace(/[^a-zA-Z0-9._-]/g, ""))
@@ -990,8 +975,8 @@ export async function executeAction(params) {
       }
     }
 
-    // Verify isolation: host ~/.gemini MUST NOT exist inside container
-    const iso = containerExec(meta, "test ! -e ~/.gemini && echo ISOLATED_OK && /opt/agy --version");
+    // Verify isolation: host $HOME/.gemini MUST NOT exist inside container
+    const iso = containerExec(meta, "test ! -e $HOME/.gemini && echo ISOLATED_OK && /opt/agy --version");
     if (!iso.stdout.includes("ISOLATED_OK")) {
       return {
         isError: true,

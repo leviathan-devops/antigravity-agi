@@ -14,6 +14,7 @@ Implements EPOCH_SEAL_AND_ANTIVIRUS_OVERHAUL_BLUEPRINT_v1.0.md §4–§5, §7, �
   - Flags frequently recalled facts (access_count >= 3 across >= 2 epochs) as `promote_l2=1`.
 """
 from __future__ import annotations
+import sys
 
 import hashlib
 import math
@@ -154,8 +155,8 @@ def register_hot_fact(
             epoch_continuity.register_pointer(
                 session_id, "tdai", tdai_ref, f"hot-l1:{tk}", int(epoch_num), verified_ok=True, db_path=db_path
             )
-        except Exception:
-            pass
+        except Exception as _exc:
+            sys.stderr.write(f"[epochseal_hot_fact_gc] register_hot_fact: {type(_exc).__name__}: {_exc}\n")
     return {"ok": True, "fact_id": fid, "tier": "L1_HOT", "heat_score": heat}
 
 
@@ -420,9 +421,9 @@ def render_hot_l1_block(
             ).fetchone()[0]
         )
         # Filter out deleted file_mutated paths and rank by epoch-decayed effective heat
-        live_scored: list[tuple[float, str, str, str, float, int, int]] = []
+        live_scored: list[tuple[float, str, str, str, float, int, int, int, str]] = []
         dead_ids: list[str] = []
-        for fid, tk, summ, h, ac, prom, last_ep, _upd in raw_rows:
+        for fid, tk, summ, h, ac, prom, last_ep, upd in raw_rows:
             if _is_dead_mutated_path(str(tk or ""), str(summ or "")):
                 dead_ids.append(str(fid))
                 continue
@@ -430,7 +431,9 @@ def render_hot_l1_block(
             decay = 0.5 ** delta
             decayed_hits = float(ac or 0) * decay
             eff_score = float(h or 0.0) * decay + (0.08 * decayed_hits)
-            live_scored.append((eff_score, str(fid), str(tk), str(summ), float(h or 0.0), int(ac or 0), int(prom or 0)))
+            live_scored.append(
+                (eff_score, str(fid), str(tk), str(summ), float(h or 0.0), int(ac or 0), int(prom or 0), int(last_ep or 0), str(upd or ""))
+            )
         if dead_ids:
             now = _now_iso()
             for dfid in dead_ids:
@@ -449,7 +452,8 @@ def render_hot_l1_block(
     finally:
         con.close()
 
-    live_scored.sort(key=lambda x: (x[0], x[4], x[5]), reverse=True)
+    # ES-BUG-07: Break flat-heat ties by newest (last_accessed_epoch, updated_at) so latest curated facts always surface first
+    live_scored.sort(key=lambda x: (round(x[0], 6), x[7], x[8], x[4], x[5]), reverse=True)
     rows = live_scored[: max(1, int(limit))]
     if not rows and l2_cnt == 0:
         return ""
@@ -457,7 +461,7 @@ def render_hot_l1_block(
     used = len(lines[0])
     footer = f"- (L2 archive: {l2_cnt} cold facts downshifted; query via tdai_recall)" if l2_cnt > 0 else ""
     footer_cost = (len(footer) + 1) if footer else 0
-    for _eff, _fid, tk, summ, h, ac, prom in rows:
+    for _eff, _fid, tk, summ, h, ac, prom, _lep, _upd in rows:
         badge = "★L2" if prom else f"H={h:.2f}"
         clean_summ = epoch_continuity.trim_at_sentence_boundary(summ, 120)
         row_line = f"- [{tk}|{badge}|hits={ac}] {clean_summ}"

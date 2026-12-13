@@ -1,0 +1,32 @@
+{
+  "$schema": "trident-workflow-v1",
+  "meta": { "name": "wave-a-oracle-production", "tier": 1,
+    "description": "PRODUCTION PATH TEST: oracle-gate + rule-card with NATIVE set-algebra. If the new grammar works in the registry discharge path, this casts PASS. If CAP-UNBOUND fires, that is honest data about the production oracle path." },
+  "nodes": [
+    { "id": "seed", "type": "gate" },
+    { "id": "d2-oracle", "type": "oracle-gate",
+      "config": {
+        "ruleId": "total-setups",
+        "expected": true,
+        "expr": {
+          "_tag": "lte",
+          "left": { "_tag": "card", "expr": { "_tag": "var", "name": "outputs" } },
+          "right": { "_tag": "mul", "left": { "_tag": "literal", "value": 2 },
+                     "right": { "_tag": "card", "expr": { "_tag": "var", "name": "pairs" } } }
+        }
+      } },
+    { "id": "proof", "type": "triplet-writer",
+      "config": { "triplet": { "pattern": "wavea.oracle.native", "state": "PASS",
+                               "anchor": "wave-a-oracle:d2-production" } } },
+    { "id": "sink", "type": "journal-sink" }
+  ],
+  "edges": [
+    { "from": "seed", "to": "d2-oracle", "via": "seed" },
+    { "from": "d2-oracle", "to": "proof", "via": "discharge" },
+    { "from": "proof", "to": "sink", "via": "data" }
+  ],
+  "vars": {
+    "N": "8",
+    "P": "2"
+  }
+}

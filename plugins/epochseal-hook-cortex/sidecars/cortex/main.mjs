@@ -25,8 +25,8 @@ function assetQuery(filePath) {
   let rev = Date.now();
   try {
     rev = Math.floor(statSync(filePath).mtimeMs);
-  } catch {
-    // ignore
+  } catch (err) {
+    console.error(`[cortex.main] statSync(${filePath}) error:`, err?.message || err);
   }
   const qs = new URLSearchParams();
   if (tok) qs.set('token', tok);
