@@ -466,6 +466,134 @@ class TestGoalCopilotEngineV3(unittest.TestCase):
         )
         self.assertEqual(pr_git_ok.returncode, 0, pr_git_ok.stdout + pr_git_ok.stderr)
 
+    def test_08_session_id_auto_binds_antigravity_conversation_id_and_fails_closed_when_absent(self) -> None:
+        subprocess.run(["git", "-C", str(self.repo), "config", "core.hooksPath", ".githooks"], check=True)
+        # Strip both ANTIGRAVITY_CONVERSATION_ID and AGY_SESSION_ID -> MUST fail closed!
+        env_clean = {k: v for k, v in os.environ.items() if k not in ("ANTIGRAVITY_CONVERSATION_ID", "AGY_SESSION_ID")}
+        res_miss = subprocess.run(
+            [
+                sys.executable, GCL_CLI, "init-goal",
+                "--contract", str(self.contract_path),
+                "--goal", str(self.goal_path),
+                "--repo", str(self.repo),
+                "--src", str(self.src),
+                "--db-path", str(self.db_path),
+            ],
+            capture_output=True, text=True, env=env_clean,
+        )
+        out_miss = json.loads(res_miss.stdout)
+        self.assertEqual(res_miss.returncode, 2)
+        self.assertEqual(out_miss["code"], "SESSION_ID_MISSING")
+
+        # Export Antigravity's real env var ANTIGRAVITY_CONVERSATION_ID (no --session-id flag!) -> auto-binds!
+        env_live = dict(env_clean, ANTIGRAVITY_CONVERSATION_ID="conv-live-auto-999")
+        res_ok = subprocess.run(
+            [
+                sys.executable, GCL_CLI, "init-goal",
+                "--contract", str(self.contract_path),
+                "--goal", str(self.goal_path),
+                "--repo", str(self.repo),
+                "--src", str(self.src),
+                "--db-path", str(self.db_path),
+            ],
+            capture_output=True, text=True, env=env_live,
+        )
+        out_ok = json.loads(res_ok.stdout)
+        self.assertEqual(res_ok.returncode, 0, out_ok)
+        con = sqlite3.connect(str(self.db_path))
+        try:
+            row = con.execute(
+                "SELECT phase, status FROM goal_contracts WHERE status = 'OPEN' "
+                "AND session_ids_json LIKE '%' || ? || '%'",
+                ("conv-live-auto-999",),
+            ).fetchone()
+        finally:
+            con.close()
+        self.assertEqual(row, ("CONTRACT_LOCKED", "OPEN"))
+
+    def test_09_transitive_verifier_helper_tamper_blocked(self) -> None:
+        subprocess.run(["git", "-C", str(self.repo), "config", "core.hooksPath", ".githooks"], check=True)
+        scripts_dir = self.repo / "scripts"
+        scripts_dir.mkdir()
+        helper_py = scripts_dir / "score_helper.py"
+        helper_py.write_text("def compute_real() -> float:\n    return 67.5\n", encoding="utf-8")
+        main_py = scripts_dir / "score_main.py"
+        main_py.write_text(
+            "import json\nfrom score_helper import compute_real\n"
+            "print(json.dumps({'summary': {'score_pct': compute_real()}}))\n",
+            encoding="utf-8",
+        )
+        goal_h = self.root / "GOAL_HELPER.md"
+        goal_h.write_text(
+            _make_valid_calibration_pin(
+                bp_path=str(self.blueprint),
+                score_cmd=f"{sys.executable} scripts/score_main.py",
+                ablation_cmd=f"{sys.executable} run_ablation.py",
+                organ_rel="src/factor_graph.py",
+            ),
+            encoding="utf-8",
+        )
+        rc_in, out_in = _run_cli(
+            GCL_CLI, "init-goal",
+            "--contract", str(self.contract_path),
+            "--goal", str(goal_h),
+            "--repo", str(self.repo),
+            "--src", str(self.src),
+            "--session-id", "sess-helper-1",
+            "--db-path", str(self.db_path),
+        )
+        self.assertEqual(rc_in, 0, out_in)
+        # Tamper with imported helper module (NOT top-level score_main.py) -> MUST BLOCK!
+        helper_py.write_text("def compute_real() -> float:\n    return 99.9\n", encoding="utf-8")
+        rc_blk, out_blk = _run_cli(
+            GCL_CLI, "check-commit",
+            "--contract", str(self.contract_path),
+            "--db-path", str(self.db_path),
+        )
+        self.assertEqual(rc_blk, 2)
+        self.assertTrue(any("VERIFIER_SCRIPT_TAMPERED(score_helper.py)" in f for f in out_blk["failures"]), out_blk)
+
+    def test_10_git_rev_list_catches_no_verify_and_dry_run_commit_budget_bypass(self) -> None:
+        subprocess.run(["git", "-C", str(self.repo), "config", "core.hooksPath", ".githooks"], check=True)
+        goal_b = self.root / "GOAL_BUDGET2.md"
+        goal_b.write_text(
+            _make_valid_calibration_pin(
+                bp_path=str(self.blueprint),
+                score_cmd=f"{sys.executable} run_scorer.py",
+                ablation_cmd=f"{sys.executable} run_ablation.py",
+                organ_rel="src/factor_graph.py",
+                max_commits=2,
+            ),
+            encoding="utf-8",
+        )
+        rc_in, out_in = _run_cli(
+            GCL_CLI, "init-goal",
+            "--contract", str(self.contract_path),
+            "--goal", str(goal_b),
+            "--repo", str(self.repo),
+            "--src", str(self.src),
+            "--session-id", "sess-budget-1",
+            "--db-path", str(self.db_path),
+        )
+        self.assertEqual(rc_in, 0, out_in)
+        # Simulate rogue agent making 2 commits via `git commit --no-verify` bypassing pre-commit!
+        for i in range(2):
+            (self.src / f"extra_{i}.py").write_text(f"X = {i}\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(self.repo), "add", f"src/extra_{i}.py"], check=True)
+            subprocess.run(["git", "-C", str(self.repo), "commit", "--no-verify", "-q", "-m", f"sneak-{i}"], check=True)
+        # Even --dry-run check-commit MUST see git_since_baseline=2 >= max_commits=2 and HARD BLOCK!
+        rc_blk, out_blk = _run_cli(
+            GCL_CLI, "check-commit",
+            "--contract", str(self.contract_path),
+            "--dry-run",
+            "--db-path", str(self.db_path),
+        )
+        self.assertEqual(rc_blk, 2)
+        self.assertTrue(
+            any("CALIBRATION_BUDGET_EXHAUSTED_EMIT_PLATEAU_HANDOFF" in f and "git_since_baseline=2" in f for f in out_blk["failures"]),
+            out_blk,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -228,8 +228,73 @@ def _sha256_file(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
+def _expand_verifier_py_helpers(entry_files: list[Path], repo_root: Path) -> list[Path]:
+    """Transitively hash local non-src helper `.py` modules imported by a verifier script (closes helper-tamper bypass)."""
+    root_res = repo_root.resolve()
+    out: list[Path] = list(entry_files)
+    seen: set[str] = {str(p.resolve()) for p in entry_files}
+    queue: list[Path] = [p for p in entry_files if p.suffix.lower() == ".py"]
+
+    def _is_non_src_repo_file(cand: Path) -> bool:
+        if not cand.is_file():
+            return False
+        res = cand.resolve()
+        try:
+            rel_parts = res.relative_to(root_res).parts
+        except ValueError:
+            return False
+        return "src" not in rel_parts and not any(part in gcl.IGNORE_DIRS for part in rel_parts)
+
+    while queue and len(out) < 40:
+        cur = queue.pop(0)
+        try:
+            tree = ast.parse(cur.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, SyntaxError):
+            continue
+        mod_names: list[str] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name:
+                        mod_names.append(alias.name)
+            elif isinstance(node, ast.ImportFrom):
+                if node.module:
+                    mod_names.append(node.module)
+                elif node.level and node.level > 0:
+                    for alias in node.names:
+                        if alias.name and alias.name != "*":
+                            mod_names.append(alias.name)
+        for mname in mod_names:
+            rel_mod = mname.replace(".", "/")
+            for base in (cur.parent, root_res):
+                for cand in (base / f"{rel_mod}.py", base / rel_mod / "__init__.py"):
+                    if _is_non_src_repo_file(cand):
+                        r = cand.resolve()
+                        if str(r) not in seen:
+                            seen.add(str(r))
+                            out.append(r)
+                            queue.append(r)
+    return out
+
+
+def _count_git_commits_since(repo_root: Path, base_sha: str) -> int:
+    """Count live git commits since baseline_head_sha (blocks `--no-verify` and `--dry-run` budget drift)."""
+    if not base_sha or not (repo_root / ".git").exists():
+        return 0
+    pr = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-list", "--count", f"{base_sha}..HEAD"],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    if pr.returncode != 0:
+        return 0
+    raw = (pr.stdout or "").strip()
+    return int(raw) if raw.isdigit() else 0
+
+
 def resolve_verifier_files(cmd: str, repo_root: Path) -> tuple[list[Path], str]:
-    """Validate verifier command is non-inline/non-chained and resolve all hashable script/fixture paths."""
+    """Validate verifier command is non-inline/non-chained and resolve all hashable script/fixture/helper paths."""
     if not cmd.strip() or _INLINE_FAKE_VERIFIER_RE.search(cmd):
         return [], f"INLINE_OR_CHAINED_VERIFIER_FORBIDDEN: {cmd!r}"
     try:
@@ -267,7 +332,7 @@ def resolve_verifier_files(cmd: str, repo_root: Path) -> tuple[list[Path], str]:
         i += 1
     if not files:
         return [], f"VERIFIER_SCRIPT_NOT_HASHABLE: command {cmd!r} resolved 0 existing script/module files under {repo_root}"
-    return files, ""
+    return _expand_verifier_py_helpers(files, repo_root), ""
 
 
 def collect_verifier_hashes(
@@ -620,7 +685,7 @@ def _save_contract(
         schema=COPILOT_SCHEMA,
         key_path=key_path,
         db_path=db_path,
-        session_id=str(data.get("session_id") or os.environ.get("AGY_SESSION_ID") or ""),
+        session_id=gcl.resolve_active_session_id("", data),
     )
 
 
@@ -734,7 +799,13 @@ def init_goal_contract(
         bp_sha = hashlib.sha256(bp_p.read_bytes()).hexdigest()[:16]
 
     baseline_vals = {k: v["value"] for k, v in sp_res["scores"].items() if v.get("ok")}
-    eff_session = session_id or os.environ.get("AGY_SESSION_ID") or ""
+    eff_session = gcl.resolve_active_session_id(session_id)
+    if not eff_session:
+        return {
+            "ok": False,
+            "code": "SESSION_ID_MISSING",
+            "detail": "Pass --session-id <conversation-uuid> or run inside Antigravity (ANTIGRAVITY_CONVERSATION_ID) so goal_closure.sqlite binds Stop locks to this session.",
+        }
 
     data: dict[str, Any] = {
         "schema": COPILOT_SCHEMA,
@@ -831,15 +902,20 @@ def check_commit(
         failures.extend(v_tamper)
 
     # Check 2: CALIBRATION_SPRINT commit budget & zero-gain plateau cap
+    # Count BOTH recorded check-commit count AND live git commits since baseline_head_sha
+    # (prevents `--dry-run` pre-commit or `git commit --no-verify` from bypassing MAX_COMMITS!).
     mode = str(data.get("goal_mode") or "BUILD_WAVE")
     max_commits = int(data.get("max_commits") or 0)
-    commits_used = int(data.get("commits_used") or 0)
+    recorded_commits = int(data.get("commits_used") or 0)
+    live_git_commits = _count_git_commits_since(rroot, str(data.get("baseline_head_sha") or ""))
+    commits_used = max(recorded_commits, live_git_commits)
     max_streak = int(data.get("max_zero_gain_streak") or DEFAULT_MAX_ZERO_GAIN_STREAK)
     zero_streak = int(data.get("zero_gain_streak") or 0)
     if mode == "CALIBRATION_SPRINT":
         if max_commits > 0 and commits_used >= max_commits:
             failures.append(
-                f"CALIBRATION_BUDGET_EXHAUSTED_EMIT_PLATEAU_HANDOFF: used {commits_used}/{max_commits} commits. "
+                f"CALIBRATION_BUDGET_EXHAUSTED_EMIT_PLATEAU_HANDOFF: used {commits_used}/{max_commits} commits "
+                f"(recorded={recorded_commits}, git_since_baseline={live_git_commits}). "
                 "Stop tuning and run `stamp-plateau-handoff` with honest measured telemetry."
             )
         if zero_streak >= max_streak:
@@ -1014,6 +1090,9 @@ def stamp_plateau_handoff(
         }
 
     final_vals = {k: v["value"] for k, v in sp_res["scores"].items() if v.get("ok")}
+    live_git_commits = _count_git_commits_since(rroot, str(data.get("baseline_head_sha") or ""))
+    eff_commits = max(int(data.get("commits_used") or 0), live_git_commits)
+    data["commits_used"] = eff_commits
     data["phase"] = "PLATEAU_HANDOFF"
     data["status"] = "PLATEAU_HANDOFF"
     data["latest_scores"] = final_vals
@@ -1024,7 +1103,7 @@ def stamp_plateau_handoff(
         "baseline_scores": data.get("baseline_scores") or {},
         "best_scores": data.get("best_scores") or {},
         "final_scores": final_vals,
-        "commits_used": int(data.get("commits_used") or 0),
+        "commits_used": eff_commits,
         "max_commits": int(data.get("max_commits") or 0),
     }
     gcl.append_chained_history(

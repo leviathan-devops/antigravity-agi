@@ -49,14 +49,14 @@ Every pin MUST declare `GOAL_MODE:` explicitly. Treating open-ended empirical tu
 2. **TURN-1 CONTRACT LOCK (`init-goal` + `install-precommit-hook`):** First action on Turn 1 re-measures live `HEAD` and runs:
    ```text
    python3 ~/JARVIS_WORKSPACE/Antigravity/tools/agy-container-test/goal_closure_ledger.py install-precommit-hook --repo <REPO_ROOT> --contract <path/goal_contract.json>
-   python3 ~/JARVIS_WORKSPACE/Antigravity/tools/agy-container-test/goal_closure_ledger.py init-goal --contract <path/goal_contract.json> --goal <GOAL_FILE> --repo <REPO_ROOT> --src <SRC_DIR> --session-id <CONV_ID>
+   python3 ~/JARVIS_WORKSPACE/Antigravity/tools/agy-container-test/goal_closure_ledger.py init-goal --contract <path/goal_contract.json> --goal <GOAL_FILE> --repo <REPO_ROOT> --src <SRC_DIR>
    ```
-   This binds `core.hooksPath = .githooks`, wires `check-commit` directly into `.githooks/pre-commit`, locks SHA-256 hashes of every `SCORE_PRODUCER`/`ABLATION_PROBE` script (preventing mid-sprint exam tampering), registers `status='OPEN'` in `~/.gemini/config/state/goal_closure.sqlite` (activating live Paragon `verify_gate.py` + EpochSeal Stop/Close locks immediately), and captures verified baseline scores.
+   This binds `core.hooksPath = .githooks`, wires `check-commit` directly into the top of `.githooks/pre-commit`, auto-binds Antigravity's live `ANTIGRAVITY_CONVERSATION_ID` (failing closed with `SESSION_ID_MISSING` if absent outside Antigravity), cryptographically freezes SHA-256 hashes of every `SCORE_PRODUCER`/`ABLATION_PROBE` script plus any local non-`src/` `.py` helper modules they transitively import, registers `status='OPEN'` in `~/.gemini/config/state/goal_closure.sqlite` (activating live Paragon `verify_gate.py` + EpochSeal Stop/Close locks immediately), and captures verified baseline scores.
 3. **PER-COMMIT CO-PILOT GATE (`check-commit`):** Before EVERY commit in a `CALIBRATION_SPRINT` (or gated wave), run:
    ```text
    python3 ~/JARVIS_WORKSPACE/Antigravity/tools/agy-container-test/goal_closure_ledger.py check-commit --contract <path/goal_contract.json>
    ```
-   Refuses commit on: empty `core.hooksPath`, `SCORE_PRODUCER` regression vs best/baseline, `ABLATION_PROBE` zero sensitivity (lobotomy), `>35%` deletion of a `PROTECTED_ORGAN`, newly added self-typed float grade functions, or exhausted commit budget.
+   Refuses commit on: empty `core.hooksPath`, `VERIFIER_SCRIPT_TAMPERED` (top-level or transitive helper), `SCORE_PRODUCER` regression vs best/baseline, `ABLATION_PROBE` zero sensitivity (lobotomy), `>35%` deletion of a `PROTECTED_ORGAN`, newly added self-typed float grade functions, or exhausted commit budget (`max(recorded_commits, git rev-list --count baseline..HEAD)`, closing `--no-verify` bypasses).
 4. **LEGAL CLOSURE (`verify-goal-closure` or `stamp-plateau-handoff`):**
    - `BUILD_WAVE`: closes ONLY when `goal_closure_ledger.py verify-goal-closure --ledger <path>` exits `0` (`GOAL_CLOSURE_VERIFIED`, flipping SQLite `status='CLOSED'`).
    - `CALIBRATION_SPRINT`: closes on `verify-goal-closure` (target met) OR `goal_closure_ledger.py stamp-plateau-handoff --contract <path> --exhibits <png1,png2>` (budget exhausted or 2 consecutive zero-gain commits -> flips SQLite `status='PLATEAU_HANDOFF'` with live re-measured `SCORE_PRODUCER` numbers).

@@ -248,6 +248,16 @@ def mirror_ledger_to_sqlite(
         sys.stderr.write(f"[goal_closure_ledger] mirror_ledger_to_sqlite error: {type(exc).__name__}: {exc}\n")
 
 
+def resolve_active_session_id(explicit: str = "", data: dict[str, Any] | None = None) -> str:
+    """Resolve active Antigravity conversation UUID (host exports ANTIGRAVITY_CONVERSATION_ID)."""
+    return (
+        (explicit or "").strip()
+        or str((data or {}).get("session_id") or "").strip()
+        or os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+        or os.environ.get("AGY_SESSION_ID", "").strip()
+    )
+
+
 def save_signed_json_and_mirror(
     path: Path,
     data: dict[str, Any],
@@ -264,7 +274,7 @@ def save_signed_json_and_mirror(
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     tmp.replace(path)
-    eff_sid = session_id or str(data.get("session_id") or os.environ.get("AGY_SESSION_ID") or "")
+    eff_sid = resolve_active_session_id(session_id, data)
     mirror_ledger_to_sqlite(data, path, db_path=db_path, session_id=eff_sid)
 
 
