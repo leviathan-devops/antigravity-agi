@@ -48,12 +48,12 @@ Every pin MUST declare `GOAL_MODE:` explicitly. Treating open-ended empirical tu
 1. **RIPWIRE FIRST-CLASS (`G1`):** Every coding edit maps structure via `ripwire` (`explore` / `for` / `find_symbol` / `find_referencing_symbols` / `impact`) BEFORE editing and checks `edit_check` / `quality_delta` AFTER structural edits. Blind grep-then-edit is forbidden.
 2. **TURN-1 CONTRACT LOCK (`init-goal`):** First action on Turn 1 re-measures live `HEAD` and runs:
    ```text
-   python3 ~/JARVIS_WORKSPACE/Antigravity/repos/antigravity-agi/tools/agy-container-test/goal_closure_ledger.py init-goal --contract <path/goal_contract.json> --goal <GOAL_FILE> --repo <REPO_ROOT> --src <SRC_DIR> --session-id <CONV_ID>
+   python3 ~/JARVIS_WORKSPACE/Antigravity/tools/agy-container-test/goal_closure_ledger.py init-goal --contract <path/goal_contract.json> --goal <GOAL_FILE> --repo <REPO_ROOT> --src <SRC_DIR> --session-id <CONV_ID>
    ```
    This registers `status='OPEN'` directly in `~/.gemini/config/state/goal_closure.sqlite` (activating live Paragon `verify_gate.py` + EpochSeal Stop/Close locks immediately), checks `git config core.hooksPath == .githooks`, and captures verified baseline scores.
 3. **PER-COMMIT CO-PILOT GATE (`check-commit`):** Before EVERY commit in a `CALIBRATION_SPRINT` (or gated wave), run:
    ```text
-   python3 ~/JARVIS_WORKSPACE/Antigravity/repos/antigravity-agi/tools/agy-container-test/goal_closure_ledger.py check-commit --contract <path/goal_contract.json>
+   python3 ~/JARVIS_WORKSPACE/Antigravity/tools/agy-container-test/goal_closure_ledger.py check-commit --contract <path/goal_contract.json>
    ```
    Refuses commit on: empty `core.hooksPath`, `SCORE_PRODUCER` regression vs best/baseline, `ABLATION_PROBE` zero sensitivity (lobotomy), `>35%` deletion of a `PROTECTED_ORGAN`, newly added self-typed float grade functions, or exhausted commit budget.
 4. **LEGAL CLOSURE (`verify-goal-closure` or `stamp-plateau-handoff`):**
