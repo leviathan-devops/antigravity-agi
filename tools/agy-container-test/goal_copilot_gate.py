@@ -30,6 +30,7 @@ import json
 import math
 import os
 import re
+import shlex
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -211,6 +212,150 @@ def parse_goal_directives(goal_text: str) -> dict[str, Any]:
     }
 
 
+_INLINE_FAKE_VERIFIER_RE = re.compile(
+    r"(?:^\s*(?:echo|printf|cat|jq|true|false)\b|"
+    r"\b(?:python(?:\d+(?:\.\d+)?)?|bash|sh|zsh)\s+[^\n]*\s-c\b|"
+    r"\b(?:node|bun|perl|ruby)\s+[^\n]*\s-e\b|"
+    r"[;&|`<>]|\$\()",
+    re.I,
+)
+_HASHABLE_EXTS = {".py", ".mjs", ".js", ".ts", ".sh", ".json", ".yaml", ".yml", ".toml"}
+_PRECOMMIT_BEGIN = "# >>> AGY-GOAL-COPILOT-GATE BEGIN >>>"
+_PRECOMMIT_END = "# <<< AGY-GOAL-COPILOT-GATE END <<<"
+
+
+def _sha256_file(p: Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def resolve_verifier_files(cmd: str, repo_root: Path) -> tuple[list[Path], str]:
+    """Validate verifier command is non-inline/non-chained and resolve all hashable script/fixture paths."""
+    if not cmd.strip() or _INLINE_FAKE_VERIFIER_RE.search(cmd):
+        return [], f"INLINE_OR_CHAINED_VERIFIER_FORBIDDEN: {cmd!r}"
+    try:
+        toks = shlex.split(cmd)
+    except ValueError as exc:
+        return [], f"VERIFIER_CMD_PARSE_ERROR: {exc}"
+    files: list[Path] = []
+    seen: set[str] = set()
+
+    def _add_if_file(cand: Path) -> None:
+        if cand.is_file():
+            r = cand.resolve()
+            if str(r) not in seen:
+                seen.add(str(r))
+                files.append(r)
+
+    i = 0
+    while i < len(toks):
+        tok = toks[i]
+        if tok == "-m" and i + 1 < len(toks):
+            mod_rel = toks[i + 1].replace(".", "/")
+            for base in (repo_root, repo_root / "src"):
+                _add_if_file(base / f"{mod_rel}.py")
+                _add_if_file(base / mod_rel / "__init__.py")
+                _add_if_file(base / mod_rel / "__main__.py")
+            i += 2
+            continue
+        # Handle `--flag=path` or positional file tokens
+        raw_val = tok.split("=", 1)[1] if (tok.startswith("--") and "=" in tok) else tok
+        if not raw_val.startswith("-"):
+            cand = Path(raw_val).expanduser()
+            full = cand if cand.is_absolute() else (repo_root / cand)
+            if full.suffix.lower() in _HASHABLE_EXTS:
+                _add_if_file(full)
+        i += 1
+    if not files:
+        return [], f"VERIFIER_SCRIPT_NOT_HASHABLE: command {cmd!r} resolved 0 existing script/module files under {repo_root}"
+    return files, ""
+
+
+def collect_verifier_hashes(
+    score_producers: list[dict[str, Any]],
+    ablation_probes: list[dict[str, Any]],
+    repo_root: Path,
+) -> tuple[dict[str, str], list[str]]:
+    """Freeze SHA-256 hashes of every SCORE_PRODUCER & ABLATION_PROBE script/fixture at init-goal."""
+    hashes: dict[str, str] = {}
+    errors: list[str] = []
+    for kind, items in (("SCORE_PRODUCER", score_producers), ("ABLATION_PROBE", ablation_probes)):
+        for it in items:
+            files, err = resolve_verifier_files(str(it.get("cmd") or ""), repo_root)
+            if err:
+                errors.append(f"{kind}({it.get('id')}): {err}")
+                continue
+            for fp in files:
+                hashes[str(fp)] = _sha256_file(fp)
+    return hashes, errors
+
+
+def verify_frozen_verifier_hashes(expected: dict[str, str]) -> list[str]:
+    """Fail-closed tamper check: refuses commit/handoff if any byte of a scorer or ablation script changed!"""
+    failures: list[str] = []
+    for raw_p, want_sha in sorted((expected or {}).items()):
+        p = Path(raw_p)
+        if not p.is_file():
+            failures.append(f"VERIFIER_SCRIPT_TAMPERED: frozen verifier file deleted/missing: {p.name}")
+            continue
+        live_sha = _sha256_file(p)
+        if live_sha != want_sha:
+            failures.append(
+                f"VERIFIER_SCRIPT_TAMPERED({p.name}): sha256 changed mid-sprint "
+                f"({want_sha[:12]} -> {live_sha[:12]}). Modifying SCORE_PRODUCER/ABLATION_PROBE scripts is forbidden!"
+            )
+    return failures
+
+
+def install_copilot_precommit_hook(repo_root: Path, contract_path: Path) -> dict[str, Any]:
+    """Configure core.hooksPath=.githooks and install an idempotent pre-commit block running check-commit at commit time."""
+    root = Path(repo_root).expanduser().resolve()
+    cpath = Path(contract_path).expanduser().resolve()
+    if not (root / ".git").exists():
+        return {"ok": False, "code": "NOT_A_GIT_REPO", "repo": str(root)}
+    subprocess.run(["git", "-C", str(root), "config", "core.hooksPath", ".githooks"], check=True)
+    gh_dir = root / ".githooks"
+    gh_dir.mkdir(parents=True, exist_ok=True)
+    hook_file = gh_dir / "pre-commit"
+    gcl_bin = Path(__file__).resolve().parent / "goal_closure_ledger.py"
+    block = (
+        f"{_PRECOMMIT_BEGIN}\n"
+        f'if [ -f "{cpath}" ]; then\n'
+        f'  python3 "{gcl_bin}" check-commit --contract "{cpath}" --dry-run || exit 1\n'
+        f"fi\n"
+        f"{_PRECOMMIT_END}\n"
+    )
+    if hook_file.is_file():
+        existing = hook_file.read_text(encoding="utf-8", errors="replace")
+        if _PRECOMMIT_BEGIN in existing and _PRECOMMIT_END in existing:
+            pre = existing.split(_PRECOMMIT_BEGIN, 1)[0]
+            post = existing.split(_PRECOMMIT_END, 1)[1].lstrip("\n")
+            updated = pre + block + post
+        else:
+            # Insert immediately after shebang (+ optional set -e/u/o lines) so prior `exec` or `exit 0` never bypasses!
+            ex_lines = existing.splitlines(keepends=True)
+            ins_idx = 0
+            if ex_lines and ex_lines[0].startswith("#!"):
+                ins_idx = 1
+                while ins_idx < len(ex_lines) and (
+                    not ex_lines[ins_idx].strip()
+                    or ex_lines[ins_idx].lstrip().startswith(("set -", "#"))
+                ):
+                    ins_idx += 1
+            updated = "".join(ex_lines[:ins_idx]) + block + "\n" + "".join(ex_lines[ins_idx:])
+    else:
+        updated = "#!/bin/sh\nset -e\n\n" + block
+    hook_file.write_text(updated, encoding="utf-8")
+    os.chmod(hook_file, 0o755)
+    gh_chk = check_git_hooks_wired(root)
+    return {
+        "ok": gh_chk["ok"],
+        "code": "COPILOT_PRECOMMIT_INSTALLED" if gh_chk["ok"] else gh_chk["code"],
+        "hook_file": str(hook_file),
+        "contract_path": str(cpath),
+        "git_hooks": gh_chk,
+    }
+
+
 def _extract_json_payload(stdout: str) -> dict[str, Any] | None:
     raw = (stdout or "").strip()
     if not raw:
@@ -219,9 +364,8 @@ def _extract_json_payload(stdout: str) -> dict[str, Any] | None:
         parsed = json.loads(raw)
         if isinstance(parsed, dict):
             return parsed
-    except Exception:
-        pass
-    # Fallback: last JSON object line in stdout
+    except json.JSONDecodeError:
+        sys.stderr.write("[goal_copilot_gate] stdout not single JSON object; scanning trailing JSON lines\n")
     for line in reversed(raw.splitlines()):
         s = line.strip()
         if s.startswith("{") and s.endswith("}"):
@@ -229,7 +373,7 @@ def _extract_json_payload(stdout: str) -> dict[str, Any] | None:
                 parsed = json.loads(s)
                 if isinstance(parsed, dict):
                     return parsed
-            except Exception:
+            except json.JSONDecodeError:
                 continue
     return None
 
@@ -469,16 +613,12 @@ def _save_contract(
     key_path: Path | None = None,
     db_path: Path | None = None,
 ) -> None:
-    contract_path.parent.mkdir(parents=True, exist_ok=True)
-    data["schema"] = COPILOT_SCHEMA
     data["updated_at"] = _now()
-    data["hmac_sig"] = gcl.sign_ledger_dict(data, key_path=key_path)
-    tmp = contract_path.with_suffix(contract_path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(contract_path)
-    gcl.mirror_ledger_to_sqlite(
-        data,
+    gcl.save_signed_json_and_mirror(
         contract_path,
+        data,
+        schema=COPILOT_SCHEMA,
+        key_path=key_path,
         db_path=db_path,
         session_id=str(data.get("session_id") or os.environ.get("AGY_SESSION_ID") or ""),
     )
@@ -552,6 +692,18 @@ def init_goal_contract(
             "detail": "Remove self-typed float grade parameters (e.g. *_eye_pct) before locking /goal.",
         }
 
+    # 3b. Freeze cryptographic SHA-256 hashes of every SCORE_PRODUCER & ABLATION_PROBE script/fixture!
+    verifier_hashes, vhash_errs = collect_verifier_hashes(
+        parsed["score_producers"], parsed["ablation_probes"], rroot
+    )
+    if vhash_errs:
+        return {
+            "ok": False,
+            "code": "VERIFIER_SCRIPT_NOT_HASHABLE",
+            "errors": vhash_errs,
+            "detail": "Every SCORE_PRODUCER/ABLATION_PROBE must invoke a real non-inline script file so mid-sprint tampering is impossible.",
+        }
+
     # 4. Run baseline SCORE_PRODUCERs and ABLATION_PROBEs live
     sp_res = run_score_producers(parsed["score_producers"], cwd=rroot) if parsed["score_producers"] else {"ok": True, "failures": [], "scores": {}}
     if not sp_res["ok"]:
@@ -609,6 +761,7 @@ def init_goal_contract(
         "baseline_organ_lines": organ_lines,
         "score_producers": parsed["score_producers"],
         "ablation_probes": parsed["ablation_probes"],
+        "verifier_file_hashes": verifier_hashes,
         "baseline_scores": baseline_vals,
         "best_scores": dict(baseline_vals),
         "latest_scores": dict(baseline_vals),
@@ -671,6 +824,11 @@ def check_commit(
     gh_chk = check_git_hooks_wired(rroot)
     if not gh_chk["ok"]:
         failures.append(f"{gh_chk['code']}: {gh_chk.get('fix', '')}")
+
+    # Check 1b: Cryptographic Verifier Script SHA-256 Tamper Wall (runs BEFORE executing any scorer/probe!)
+    v_tamper = verify_frozen_verifier_hashes(data.get("verifier_file_hashes") or {})
+    if v_tamper:
+        failures.extend(v_tamper)
 
     # Check 2: CALIBRATION_SPRINT commit budget & zero-gain plateau cap
     mode = str(data.get("goal_mode") or "BUILD_WAVE")
@@ -840,6 +998,13 @@ def stamp_plateau_handoff(
         }
 
     rroot = Path(data["repo_root"])
+    v_tamper = verify_frozen_verifier_hashes(data.get("verifier_file_hashes") or {})
+    if v_tamper:
+        return {
+            "ok": False,
+            "code": "VERIFIER_SCRIPT_TAMPERED",
+            "failures": v_tamper,
+        }
     sp_res = run_score_producers(list(data.get("score_producers") or []), cwd=rroot)
     if not sp_res["ok"]:
         return {

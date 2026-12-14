@@ -393,6 +393,79 @@ class TestGoalCopilotEngineV3(unittest.TestCase):
         self.assertEqual(rc_vc, 2)
         self.assertEqual(out_vc["code"], "GOAL_CLOSURE_INCOMPLETE")
 
+    def test_07_red_team_blocks_inline_echo_synonyms_verifier_tamper_and_live_git_commit(self) -> None:
+        # 1. Inline echo / python3 -c / synonym self-grading MUST fail G7
+        for bad_name, kw in (
+            ("echo", {"score_cmd": 'echo \'{"summary":{"score_pct":99.0}}\''}),
+            ("py_c", {"score_cmd": 'python3 -c "print(99)"'}),
+            ("synonym", {"extra_bad_line": "Manually rate accuracy 0-100% by eyeballing the chart."}),
+        ):
+            p_bad = self.root / f"bad_{bad_name}.md"
+            p_bad.write_text(
+                _make_valid_calibration_pin(
+                    bp_path=str(self.blueprint),
+                    score_cmd=kw.get("score_cmd", f"{sys.executable} run_scorer.py"),
+                    ablation_cmd=f"{sys.executable} run_ablation.py",
+                    organ_rel="src/factor_graph.py",
+                    extra_bad_line=kw.get("extra_bad_line", ""),
+                ),
+                encoding="utf-8",
+            )
+            r = subprocess.run([sys.executable, VALIDATOR_CLI, str(p_bad)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 1, f"{bad_name} was NOT rejected: {r.stdout}")
+            self.assertIn("G7 ANTI-CIRCULAR FAIL", r.stdout)
+
+        # 2. Install live pre-commit hook + init-goal -> freeze SHA-256 of run_scorer.py & run_ablation.py!
+        rc_ih, out_ih = _run_cli(
+            GCL_CLI, "install-precommit-hook",
+            "--repo", str(self.repo),
+            "--contract", str(self.contract_path),
+        )
+        self.assertEqual(rc_ih, 0, out_ih)
+        rc_in, out_in = _run_cli(
+            GCL_CLI, "init-goal",
+            "--contract", str(self.contract_path),
+            "--goal", str(self.goal_path),
+            "--repo", str(self.repo),
+            "--src", str(self.src),
+            "--session-id", "sess-rt-v31",
+            "--db-path", str(self.db_path),
+        )
+        self.assertEqual(rc_in, 0, out_in)
+
+        # 3. Mid-sprint tamper of run_scorer.py -> check-commit AND live `git commit` BOTH BLOCKED!
+        orig_scorer = self.scorer.read_text(encoding="utf-8")
+        self.scorer.write_text("import json; print(json.dumps({'summary': {'score_pct': 99.0}}))\n", encoding="utf-8")
+        rc_t1, out_t1 = _run_cli(GCL_CLI, "check-commit", "--contract", str(self.contract_path), "--db-path", str(self.db_path))
+        self.assertEqual(rc_t1, 2)
+        self.assertTrue(any("VERIFIER_SCRIPT_TAMPERED" in f for f in out_t1["failures"]), out_t1)
+
+        subprocess.run(["git", "-C", str(self.repo), "add", "run_scorer.py"], check=True)
+        pr_git_bad = subprocess.run(
+            ["git", "-C", str(self.repo), "commit", "-m", "try rigging scorer"],
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(pr_git_bad.returncode, 0, "Live git commit MUST fail when scorer script was tampered!")
+        self.assertIn("VERIFIER_SCRIPT_TAMPERED", pr_git_bad.stdout + pr_git_bad.stderr)
+        self.scorer.write_text(orig_scorer, encoding="utf-8")
+
+        # 4. Mid-sprint tamper of run_ablation.py -> BLOCKED!
+        orig_ab = self.ablation.read_text(encoding="utf-8")
+        self.ablation.write_text("import json; print(json.dumps({'output_shift': 99.0}))\n", encoding="utf-8")
+        rc_t2, out_t2 = _run_cli(GCL_CLI, "check-commit", "--contract", str(self.contract_path), "--db-path", str(self.db_path))
+        self.assertEqual(rc_t2, 2)
+        self.assertTrue(any("VERIFIER_SCRIPT_TAMPERED" in f for f in out_t2["failures"]), out_t2)
+        self.ablation.write_text(orig_ab, encoding="utf-8")
+
+        # 5. Clean real commit after restoring verifiers -> live `git commit` PASSES!
+        (self.src / "helper.py").write_text("VAL = 1\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.repo), "add", "src/helper.py", "run_scorer.py", "run_ablation.py"], check=True)
+        pr_git_ok = subprocess.run(
+            ["git", "-C", str(self.repo), "commit", "-m", "clean valid commit"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(pr_git_ok.returncode, 0, pr_git_ok.stdout + pr_git_ok.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

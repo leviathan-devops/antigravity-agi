@@ -46,11 +46,12 @@ Every pin MUST declare `GOAL_MODE:` explicitly. Treating open-ended empirical tu
 ## 3. MANDATORY ANTIGRAVITY RUNTIME CONTRACT (LIVE MECHANICAL WIRING)
 
 1. **RIPWIRE FIRST-CLASS (`G1`):** Every coding edit maps structure via `ripwire` (`explore` / `for` / `find_symbol` / `find_referencing_symbols` / `impact`) BEFORE editing and checks `edit_check` / `quality_delta` AFTER structural edits. Blind grep-then-edit is forbidden.
-2. **TURN-1 CONTRACT LOCK (`init-goal`):** First action on Turn 1 re-measures live `HEAD` and runs:
+2. **TURN-1 CONTRACT LOCK (`init-goal` + `install-precommit-hook`):** First action on Turn 1 re-measures live `HEAD` and runs:
    ```text
+   python3 ~/JARVIS_WORKSPACE/Antigravity/tools/agy-container-test/goal_closure_ledger.py install-precommit-hook --repo <REPO_ROOT> --contract <path/goal_contract.json>
    python3 ~/JARVIS_WORKSPACE/Antigravity/tools/agy-container-test/goal_closure_ledger.py init-goal --contract <path/goal_contract.json> --goal <GOAL_FILE> --repo <REPO_ROOT> --src <SRC_DIR> --session-id <CONV_ID>
    ```
-   This registers `status='OPEN'` directly in `~/.gemini/config/state/goal_closure.sqlite` (activating live Paragon `verify_gate.py` + EpochSeal Stop/Close locks immediately), checks `git config core.hooksPath == .githooks`, and captures verified baseline scores.
+   This binds `core.hooksPath = .githooks`, wires `check-commit` directly into `.githooks/pre-commit`, locks SHA-256 hashes of every `SCORE_PRODUCER`/`ABLATION_PROBE` script (preventing mid-sprint exam tampering), registers `status='OPEN'` in `~/.gemini/config/state/goal_closure.sqlite` (activating live Paragon `verify_gate.py` + EpochSeal Stop/Close locks immediately), and captures verified baseline scores.
 3. **PER-COMMIT CO-PILOT GATE (`check-commit`):** Before EVERY commit in a `CALIBRATION_SPRINT` (or gated wave), run:
    ```text
    python3 ~/JARVIS_WORKSPACE/Antigravity/tools/agy-container-test/goal_closure_ledger.py check-commit --contract <path/goal_contract.json>

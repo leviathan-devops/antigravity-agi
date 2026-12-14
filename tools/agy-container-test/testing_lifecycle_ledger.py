@@ -95,14 +95,14 @@ def _save_ledger(
     db_path: Path | None = None,
     session_id: str = "",
 ) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    data["schema"] = SCHEMA
-    data["hmac_sig"] = gcl.sign_ledger_dict(data, key_path=key_path)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
-    eff_sid = session_id or str(data.get("session_id") or os.environ.get("AGY_SESSION_ID") or "")
-    gcl.mirror_ledger_to_sqlite(data, path, db_path=db_path, session_id=eff_sid)
+    gcl.save_signed_json_and_mirror(
+        path,
+        data,
+        schema=SCHEMA,
+        key_path=key_path,
+        db_path=db_path,
+        session_id=session_id,
+    )
 
 
 def _sync_tree_sha(data: dict[str, Any], live_sha: str) -> bool:

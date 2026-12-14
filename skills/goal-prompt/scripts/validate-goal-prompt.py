@@ -78,10 +78,14 @@ CIRCULAR_SCORE_RE = re.compile(
     r"honest\s+eye[- ]?(?:test|verified)\s+(?:score|grade|e[1-4]|accuracy|\d)|"
     r"eye[- ]?test\s+score|"
     r"e[1-4]_eye_pct|"
-    r"self[- ]?(?:grade|scored|typed\s+float)\s+(?:score|accuracy|\d)|"
+    r"self[- ]?(?:grade|scored|typed\s+float|assigned|reported)\s+(?:score|grade|rating|accuracy|pct|\d)|"
     r"grade\s+(?:honestly|e[1-4])\s+with\s+your\s+eyes|"
     r"score\s+it\s+honestly|"
-    r"visually\s+score\s*(?:>=|>|=)\s*\d+%"
+    r"visually\s+score\s*(?:>=|>|=)\s*\d+%|"
+    r"(?:manually|subjectively|honestly|visually)\s+(?:rate|score|grade|estimate)\s+(?:the\s+)?(?:accuracy|overlap|chart|e[1-4]|0[-–]100|\d)|"
+    r"by\s+eyeballing\b|"
+    r"manual(?:ly)?\s+(?:visual\s+)?(?:score|grade|rating|pct|percentage)\b|"
+    r"0[-–]100%?\s+(?:by\s+(?:eye|hand)|manually|subjectively)"
     r")",
     re.I,
 )
@@ -96,8 +100,18 @@ NUMERIC_KPI_RE = re.compile(
     re.I,
 )
 SCORE_PRODUCER_RE = re.compile(
-    r"^\s*(?:[-*]\s*)?SCORE_PRODUCER\s*:\s*\S+[^\n]*->\s*[A-Za-z0-9_.\[\]]+\s*(?:>=|<=|==|>|<)\s*-?\d+(?:\.\d+)?",
+    r"^\s*(?:[-*]\s*)?SCORE_PRODUCER\s*:\s*(?P<cmd>.+?)\s*->\s*(?P<jpath>[A-Za-z0-9_.\[\]]+)\s*(?P<op>>=|<=|==|>|<)\s*(?P<thr>-?\d+(?:\.\d+)?)",
     re.M,
+)
+INLINE_FAKE_VERIFIER_RE = re.compile(
+    r"(?:^\s*(?:echo|printf|cat|jq|true|false)\b|"
+    r"\b(?:python(?:\d+(?:\.\d+)?)?|bash|sh|zsh)\s+[^\n]*\s-c\b|"
+    r"\b(?:node|bun|perl|ruby)\s+[^\n]*\s-e\b|"
+    r"[;&|`<>]|\$\()",
+    re.I,
+)
+VERIFIER_SCRIPT_OR_MOD_RE = re.compile(
+    r"(?:[A-Za-z0-9_./~-]+\.(?:py|mjs|js|ts|sh)\b|\s-m\s+[A-Za-z_][A-Za-z0-9_.]*\b)"
 )
 
 # G8: Goal mode & co-pilot contracts
@@ -108,7 +122,7 @@ HONEST_CLASS_RE = re.compile(
 )
 MAX_COMMITS_RE = re.compile(r"^\s*MAX_COMMITS\s*:\s*([1-9]\d?)\b", re.M)
 PROTECTED_ORGANS_RE = re.compile(r"^\s*PROTECTED_ORGANS\s*:\s*\S+", re.M)
-ABLATION_PROBE_RE = re.compile(r"^\s*(?:[-*]\s*)?ABLATION_PROBE\s*:\s*\S+[^\n]*->\s*[A-Za-z0-9_.\[\]]+", re.M)
+ABLATION_PROBE_RE = re.compile(r"^\s*(?:[-*]\s*)?ABLATION_PROBE\s*:\s*(?P<cmd>.+?)\s*->\s*(?P<jpath>[A-Za-z0-9_.\[\]]+)", re.M)
 UNBOUNDED_NO_EXIT_RE = re.compile(r"\bno[- ]exit\s+loop\b", re.I)
 
 # G9: Stale foreign OMP/MIMO nouns/stubs
@@ -269,7 +283,7 @@ def validate(text: str, *, allow_thin: bool = False) -> list[str]:
     if not re.search(r"(adversarial|happy[- ]path[- ]last|negative[- ]control|red[- ]team|ablation|mutation)", low):
         errors.append("G6 FAIL: no adversarial-first / negative-control / ablation discipline")
 
-    # G7: ANTI-CIRCULAR METRIC GATE (Kills self-typed float theater permanently!)
+    # G7: ANTI-CIRCULAR METRIC GATE (Kills self-typed float theater & fake inline echo/python -c verifiers!)
     circ_hits = _find_unnegated_circular_scores(text)
     if circ_hits:
         errors.append(
@@ -277,12 +291,22 @@ def validate(text: str, *, allow_thin: bool = False) -> list[str]:
             f"({'; '.join(circ_hits[:4])}). Bind every numeric threshold to a non-agent `SCORE_PRODUCER:` command instead!"
         )
     has_numeric_kpi = bool(NUMERIC_KPI_RE.search(text))
-    score_producers = SCORE_PRODUCER_RE.findall(text)
-    if has_numeric_kpi and not score_producers:
+    score_matches = list(SCORE_PRODUCER_RE.finditer(text))
+    ablation_matches = list(ABLATION_PROBE_RE.finditer(text))
+    if has_numeric_kpi and not score_matches:
         errors.append(
             "G7 ANTI-CIRCULAR FAIL: pin sets numeric accuracy/metric threshold(s) WITHOUT any "
             "`SCORE_PRODUCER: <read-only cmd> -> <json_key> <op> <target>` line. Agent-typed scores are forbidden!"
         )
+    for kind_lbl, matches in (("SCORE_PRODUCER", score_matches), ("ABLATION_PROBE", ablation_matches)):
+        for mm in matches:
+            vcmd = mm.group("cmd").strip()
+            if INLINE_FAKE_VERIFIER_RE.search(vcmd) or not VERIFIER_SCRIPT_OR_MOD_RE.search(vcmd):
+                errors.append(
+                    f"G7 ANTI-CIRCULAR FAIL: {kind_lbl} command {vcmd!r} is an inline/stub/chained shell command "
+                    "(echo/printf/-c/-e/chaining banned). Must invoke a real hashable script file or `-m module`!"
+                )
+    score_producers = score_matches
 
     # G8: GOAL_MODE & MECHANICAL CO-PILOT CONTRACT (Kills Goodhart NO-EXIT loops on R&D!)
     m_mode = GOAL_MODE_RE.search(text)

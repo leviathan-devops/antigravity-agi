@@ -244,8 +244,28 @@ def mirror_ledger_to_sqlite(
             con.commit()
         finally:
             con.close()
-    except Exception:
-        pass
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        sys.stderr.write(f"[goal_closure_ledger] mirror_ledger_to_sqlite error: {type(exc).__name__}: {exc}\n")
+
+
+def save_signed_json_and_mirror(
+    path: Path,
+    data: dict[str, Any],
+    *,
+    schema: str,
+    key_path: Path | None = None,
+    db_path: Path | None = None,
+    session_id: str = "",
+) -> None:
+    """Shared atomic cf2: HMAC-signed writer + goal_closure.sqlite mirror."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data["schema"] = schema
+    data["hmac_sig"] = sign_ledger_dict(data, key_path=key_path)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+    eff_sid = session_id or str(data.get("session_id") or os.environ.get("AGY_SESSION_ID") or "")
+    mirror_ledger_to_sqlite(data, path, db_path=db_path, session_id=eff_sid)
 
 
 def compute_tree_sha256(src_dirs: list[str]) -> str:
@@ -575,7 +595,8 @@ def verify_judge_transcript(
             continue
         try:
             o = json.loads(s)
-        except Exception:
+        except json.JSONDecodeError as exc:
+            sys.stderr.write(f"[goal_closure_ledger] transcript json skip: {exc}\n")
             continue
         t = str(o.get("type") or o.get("stepType") or "").upper()
         if not step0_prompt and ("USER_INPUT" in t or "SYSTEM_MESSAGE" in t):
@@ -654,8 +675,8 @@ def _boot_time_sec() -> float:
         for ln in Path("/proc/stat").read_text(encoding="utf-8").splitlines():
             if ln.startswith("btime "):
                 return float(ln.split()[1])
-    except Exception:
-        pass
+    except (OSError, ValueError, IndexError) as exc:
+        sys.stderr.write(f"[goal_closure_ledger] _boot_time_sec read error: {exc}\n")
     return 0.0
 
 
@@ -666,7 +687,8 @@ def _proc_start_epoch(pid: int, btime: float, clk_tck: float) -> float:
         fields = stat[rparen + 2 :].split()
         starttime_ticks = float(fields[19])
         return btime + (starttime_ticks / clk_tck)
-    except Exception:
+    except (OSError, ValueError, IndexError) as exc:
+        sys.stderr.write(f"[goal_closure_ledger] _proc_start_epoch pid={pid}: {exc}\n")
         return 0.0
 
 
@@ -718,7 +740,7 @@ def check_stale_processes(
             continue
         try:
             cmd = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", "ignore").strip()
-        except Exception:
+        except OSError:
             continue
         if not cmd:
             continue
@@ -821,7 +843,8 @@ def verify_subagent_hotseat_transcript(
             continue
         try:
             o = json.loads(s)
-        except Exception:
+        except json.JSONDecodeError as exc:
+            sys.stderr.write(f"[goal_closure_ledger] transcript json skip: {exc}\n")
             continue
         t = str(o.get("type") or o.get("stepType") or "").upper()
         m = o.get("model") or (o.get("plannerResponse") or {}).get("model") or (o.get("metadata") or {}).get("model")
@@ -1074,6 +1097,10 @@ def _cli_main() -> None:
     p_gh = sub.add_parser("check-git-hooks")
     p_gh.add_argument("--repo", required=True)
 
+    p_ih = sub.add_parser("install-precommit-hook")
+    p_ih.add_argument("--repo", required=True)
+    p_ih.add_argument("--contract", required=True)
+
     p_hs = sub.add_parser("verify-hotseat-receipt")
     p_hs.add_argument("--receipt", required=True)
     p_hs.add_argument("--expected-tree-sha", default="")
@@ -1119,12 +1146,14 @@ def _cli_main() -> None:
 
         tll.cmd_verify_goal_closure(args)
         return
-    if args.cmd in ("init-goal", "check-commit", "stamp-plateau-handoff", "check-git-hooks"):
+    if args.cmd in ("init-goal", "check-commit", "stamp-plateau-handoff", "check-git-hooks", "install-precommit-hook"):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import goal_copilot_gate as gcg  # noqa: E402
 
         if args.cmd == "check-git-hooks":
             res = gcg.check_git_hooks_wired(args.repo)
+        elif args.cmd == "install-precommit-hook":
+            res = gcg.install_copilot_precommit_hook(Path(args.repo), Path(args.contract))
         elif args.cmd == "init-goal":
             res = gcg.init_goal_contract(
                 contract_path=Path(args.contract),
