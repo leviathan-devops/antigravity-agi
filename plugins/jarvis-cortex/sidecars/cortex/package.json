@@ -2,5 +2,5 @@
   "name": "jarvis-cortex-sidecar",
   "version": "1.0.0",
   "type": "module",
-  "description": "Jarvis Cortex unified Two-Brain & Swarm sidecar"
+  "description": "Jarvis Cortex unified Multi-Brain & Swarm sidecar"
 }

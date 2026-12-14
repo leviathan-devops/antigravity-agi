@@ -131,11 +131,11 @@ const graphRouteNames = new Set([
   'Bend',
   'GoalCards',
   'MPSE',
-  'example_app_VISION_M1',
+  'PLUTUS_VISION_M1',
   'opencode2-canon',
   'jarvis-intelligence',
-  'canvas-app-au',
-  'example-project',
+  'pinebox-au',
+  'PLUTUS',
   ...discoverGraphs().keys(),
 ]);
 for (const gName of graphRouteNames) {

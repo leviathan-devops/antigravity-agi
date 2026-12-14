@@ -1,10 +1,10 @@
 {
   "command": "node",
   "args": ["main.mjs"],
-  "env": { "CORTEX_REV": "1.0.3" },
+  "env": { "CORTEX_REV": "1.0.4" },
   "restart_policy": "always",
   "display_name": "Jarvis Cortex",
-  "description": "Unified Two-Brain Knowledge Explorer: Threads Kanban-Graph, Ars Umbris Isolated Canon, TencentDB CSAs & KB, 5/Day Mailbox, Swarm Micro-Inspector, and RSI Cycles.",
+  "description": "Unified Multi-Brain Knowledge Explorer: Threads Kanban-Graph, Ars Umbris Isolated Canon, TencentDB CSAs & KB, 5/Day Mailbox, Swarm Micro-Inspector, and RSI Cycles.",
   "has_web_ui": true,
   "agent_permissions": {
     "allows_user_interactions": false

@@ -897,6 +897,41 @@ def main() -> None:
     p_vc.add_argument("--require-theatricality", action="store_true", help="Enforce Lock 20 signed theatricality receipt")
     p_vc.set_defaults(func=cmd_verify_goal_closure)
 
+    p_ps = sub.add_parser("prune-stale")
+    p_ps.add_argument("--session-id", default="")
+    p_ps.add_argument("--db-path", default="")
+    p_ps.add_argument("--dry-run", action="store_true")
+    p_ps.set_defaults(
+        func=lambda a: print(
+            json.dumps(
+                gcl.prune_stale_contracts(
+                    db_path=Path(a.db_path) if a.db_path else None,
+                    session_id=a.session_id,
+                    dry_run=bool(a.dry_run),
+                ),
+                indent=2,
+            )
+        )
+    )
+
+    p_cg = sub.add_parser("cancel-goal")
+    p_cg.add_argument("--contract-id", default="")
+    p_cg.add_argument("--session-id", default="")
+    p_cg.add_argument("--reason", default="")
+    p_cg.add_argument("--db-path", default="")
+    p_cg.set_defaults(
+        func=lambda a: (
+            (lambda res: (print(json.dumps(res, indent=2)), sys.exit(0 if res.get("ok") else 2)))(
+                gcl.cancel_goal_contracts(
+                    db_path=Path(a.db_path) if a.db_path else None,
+                    contract_id=a.contract_id,
+                    session_id=a.session_id,
+                    reason=a.reason,
+                )
+            )
+        )
+    )
+
     args = ap.parse_args()
     args.func(args)
 

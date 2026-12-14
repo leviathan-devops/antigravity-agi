@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.server
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -405,119 +406,144 @@ class TheatricalityGateTests(unittest.TestCase):
             tampered_path = art / "tampered.json"
             ledger_path = art / ".testing_lifecycle_ledger.json"
 
-            # 1. Produce key1-only receipt -> MUST be refused by strict Lock 20 stamp!
-            rc_k1, _ = tg.run_theatricality_gate(repo_root=repo, spec_path=spec, key1_only=True, out_receipt=k1_only_path)
-            self.assertEqual(rc_k1, 0)
+            # Isolate BOTH in-process HMAC signing AND subprocess ledger mirroring from live host state!
+            sb_state = art / ".sandbox_state"
+            sb_state.mkdir(parents=True, exist_ok=True)
+            orig_env = {
+                k: os.environ.get(k)
+                for k in ("AGY_CT_SANDBOX", "AGY_STATE_DIR", "AGY_GOAL_CLOSURE_DB", "ANTIGRAVITY_CONVERSATION_ID", "AGY_SESSION_ID")
+            }
+            os.environ["AGY_CT_SANDBOX"] = "1"
+            os.environ["AGY_STATE_DIR"] = str(sb_state)
+            os.environ["AGY_GOAL_CLOSURE_DB"] = str(sb_state / "goal_closure.sqlite")
+            os.environ.pop("ANTIGRAVITY_CONVERSATION_ID", None)
+            os.environ.pop("AGY_SESSION_ID", None)
+            sb_env = dict(os.environ)
+            try:
+                # 1. Produce key1-only receipt -> MUST be refused by strict Lock 20 stamp!
+                rc_k1, _ = tg.run_theatricality_gate(repo_root=repo, spec_path=spec, key1_only=True, out_receipt=k1_only_path)
+                self.assertEqual(rc_k1, 0)
 
-            # 2. Produce full Two-Key ZERO_REJECTIONS_DETECTED receipt
-            with _MockSystemOneServer(
-                {
-                    "engine_unwired_or_test_only": 0.02,
-                    "scope_shrunk_or_regex_substituted": 0.01,
-                    "spec_contradicted_by_reality": 0.03,
-                }
-            ) as srv:
-                rc, receipt = tg.run_theatricality_gate(
-                    repo_root=repo,
-                    spec_path=spec,
-                    systemone_endpoint=srv.url,
-                    out_receipt=receipt_path,
+                # 2. Produce full Two-Key ZERO_REJECTIONS_DETECTED receipt
+                with _MockSystemOneServer(
+                    {
+                        "engine_unwired_or_test_only": 0.02,
+                        "scope_shrunk_or_regex_substituted": 0.01,
+                        "spec_contradicted_by_reality": 0.03,
+                    }
+                ) as srv:
+                    rc, receipt = tg.run_theatricality_gate(
+                        repo_root=repo,
+                        spec_path=spec,
+                        systemone_endpoint=srv.url,
+                        out_receipt=receipt_path,
+                    )
+                self.assertEqual(rc, 0)
+                self.assertEqual(receipt["verdict"], "ZERO_REJECTIONS_DETECTED")
+
+                # 3. Tamper test
+                tampered = dict(receipt)
+                tampered["rejection_count"] = 99
+                tampered_path.write_text(json.dumps(tampered), encoding="utf-8")
+                proof_t = gcl.verify_theatricality_receipt(tampered_path, expected_tree_sha=receipt["tree_sha256"])
+                self.assertFalse(proof_t["ok"])
+                self.assertEqual(proof_t["code"], "THEATRICALITY_RECEIPT_TAMPERED")
+
+                # 4. Init ledger via status & verify --require-theatricality blocks BEFORE stamping
+                p_init = subprocess.run(
+                    [sys.executable, str(TOOL_DIR / "testing_lifecycle_ledger.py"), "status", "--ledger", str(ledger_path), "--project", "demo", "--src", str(repo)],
+                    capture_output=True,
+                    text=True,
+                    env=sb_env,
                 )
-            self.assertEqual(rc, 0)
-            self.assertEqual(receipt["verdict"], "ZERO_REJECTIONS_DETECTED")
+                self.assertEqual(p_init.returncode, 0, msg=p_init.stderr)
 
-            # 3. Tamper test
-            tampered = dict(receipt)
-            tampered["rejection_count"] = 99
-            tampered_path.write_text(json.dumps(tampered), encoding="utf-8")
-            proof_t = gcl.verify_theatricality_receipt(tampered_path, expected_tree_sha=receipt["tree_sha256"])
-            self.assertFalse(proof_t["ok"])
-            self.assertEqual(proof_t["code"], "THEATRICALITY_RECEIPT_TAMPERED")
+                p_pre = subprocess.run(
+                    [
+                        sys.executable,
+                        str(TOOL_DIR / "testing_lifecycle_ledger.py"),
+                        "verify-release-gate",
+                        "--ledger",
+                        str(ledger_path),
+                        "--src",
+                        str(repo),
+                        "--require-theatricality",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    env=sb_env,
+                )
+                self.assertNotEqual(p_pre.returncode, 0)
+                self.assertIn("MISSING_OR_STALE_STAMP(lock20_theatricality_gate)", p_pre.stdout + p_pre.stderr)
 
-            # 4. Init ledger via status & verify --require-theatricality blocks BEFORE stamping
-            p_init = subprocess.run(
-                [sys.executable, str(TOOL_DIR / "testing_lifecycle_ledger.py"), "status", "--ledger", str(ledger_path), "--project", "demo", "--src", str(repo)],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(p_init.returncode, 0, msg=p_init.stderr)
+                # 5. Key1-only receipt refused by stamp-theatricality-gate
+                p_k1 = subprocess.run(
+                    [
+                        sys.executable,
+                        str(TOOL_DIR / "testing_lifecycle_ledger.py"),
+                        "stamp-theatricality-gate",
+                        "--ledger",
+                        str(ledger_path),
+                        "--src",
+                        str(repo),
+                        "--receipt",
+                        str(k1_only_path),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    env=sb_env,
+                )
+                self.assertNotEqual(p_k1.returncode, 0)
+                self.assertIn("THEATRICALITY_KEY2_REQUIRED", p_k1.stdout + p_k1.stderr)
 
-            p_pre = subprocess.run(
-                [
-                    sys.executable,
-                    str(TOOL_DIR / "testing_lifecycle_ledger.py"),
-                    "verify-release-gate",
-                    "--ledger",
-                    str(ledger_path),
-                    "--src",
-                    str(repo),
-                    "--require-theatricality",
-                ],
-                capture_output=True,
-                text=True,
-            )
-            self.assertNotEqual(p_pre.returncode, 0)
-            self.assertIn("MISSING_OR_STALE_STAMP(lock20_theatricality_gate)", p_pre.stdout + p_pre.stderr)
+                # 6. Tampered receipt refused by stamp-theatricality-gate
+                p_bad = subprocess.run(
+                    [
+                        sys.executable,
+                        str(TOOL_DIR / "testing_lifecycle_ledger.py"),
+                        "stamp-theatricality-gate",
+                        "--ledger",
+                        str(ledger_path),
+                        "--src",
+                        str(repo),
+                        "--receipt",
+                        str(tampered_path),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    env=sb_env,
+                )
+                self.assertNotEqual(p_bad.returncode, 0)
 
-            # 5. Key1-only receipt refused by stamp-theatricality-gate
-            p_k1 = subprocess.run(
-                [
-                    sys.executable,
-                    str(TOOL_DIR / "testing_lifecycle_ledger.py"),
-                    "stamp-theatricality-gate",
-                    "--ledger",
-                    str(ledger_path),
-                    "--src",
-                    str(repo),
-                    "--receipt",
-                    str(k1_only_path),
-                ],
-                capture_output=True,
-                text=True,
-            )
-            self.assertNotEqual(p_k1.returncode, 0)
-            self.assertIn("THEATRICALITY_KEY2_REQUIRED", p_k1.stdout + p_k1.stderr)
-
-            # 6. Tampered receipt refused by stamp-theatricality-gate
-            p_bad = subprocess.run(
-                [
-                    sys.executable,
-                    str(TOOL_DIR / "testing_lifecycle_ledger.py"),
-                    "stamp-theatricality-gate",
-                    "--ledger",
-                    str(ledger_path),
-                    "--src",
-                    str(repo),
-                    "--receipt",
-                    str(tampered_path),
-                ],
-                capture_output=True,
-                text=True,
-            )
-            self.assertNotEqual(p_bad.returncode, 0)
-
-            # 7. Valid Two-Key receipt succeeds with --summary flag (matches ct_scaffold.py)
-            p_stamp = subprocess.run(
-                [
-                    sys.executable,
-                    str(TOOL_DIR / "testing_lifecycle_ledger.py"),
-                    "stamp-theatricality-gate",
-                    "--ledger",
-                    str(ledger_path),
-                    "--src",
-                    str(repo),
-                    "--receipt",
-                    str(receipt_path),
-                    "--summary",
-                    "Lock 20 zero rejections detected",
-                ],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(p_stamp.returncode, 0, msg=p_stamp.stdout + p_stamp.stderr)
-            ldata = json.loads(ledger_path.read_text(encoding="utf-8"))
-            self.assertEqual(ldata["stamps"]["lock20_theatricality_gate"]["verdict"], "ZERO_REJECTIONS_DETECTED")
-            self.assertEqual(ldata["stamps"]["lock20_theatricality_gate"]["summary"], "Lock 20 zero rejections detected")
+                # 7. Valid Two-Key receipt succeeds with --summary flag (matches ct_scaffold.py)
+                p_stamp = subprocess.run(
+                    [
+                        sys.executable,
+                        str(TOOL_DIR / "testing_lifecycle_ledger.py"),
+                        "stamp-theatricality-gate",
+                        "--ledger",
+                        str(ledger_path),
+                        "--src",
+                        str(repo),
+                        "--receipt",
+                        str(receipt_path),
+                        "--summary",
+                        "Lock 20 zero rejections detected",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    env=sb_env,
+                )
+                self.assertEqual(p_stamp.returncode, 0, msg=p_stamp.stdout + p_stamp.stderr)
+                ldata = json.loads(ledger_path.read_text(encoding="utf-8"))
+                self.assertEqual(ldata["stamps"]["lock20_theatricality_gate"]["verdict"], "ZERO_REJECTIONS_DETECTED")
+                self.assertEqual(ldata["stamps"]["lock20_theatricality_gate"]["summary"], "Lock 20 zero rejections detected")
+            finally:
+                for k, v in orig_env.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
 
     def test_11_auditor_blockers_spec_required_py_stub_clean_prov_and_sparse_spec(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1194,6 +1220,44 @@ class TheatricalityGateTests(unittest.TestCase):
             self.assertEqual(rc_bad, 2)
             rules_bad = {r["rule"] for r in rec_bad["rejections"]}
             self.assertIn("TR-16_UNPROTECTED_SECURITY_KEY", rules_bad)
+
+    def test_25_tr14b_live_plugin_dir_eviction_vs_graceful_drain(self) -> None:
+        # Positive control: deploy_foo.sh evicting live ~/.gemini/config/plugins/<slug> via mv MUST REJECT under TR-14b!
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(repo / "pyproject.toml", '[project.scripts]\napp = "pkg.main:main"\n')
+            _write(repo / "pkg" / "main.py", "def main():\n    return 1\n")
+            _write(
+                repo / "deploy_foo.sh",
+                (
+                    "#!/usr/bin/env bash\n"
+                    'OLD_PLUG="$HOME/.gemini/config/plugins/antigravity-legacy"\n'
+                    'mv "$OLD_PLUG" "$HOME/.gemini/config/plugins.retired/antigravity-legacy.ts"\n'
+                ),
+            )
+            rc_bad, rec_bad = tg.run_theatricality_gate(repo_root=repo, key1_only=True)
+            self.assertEqual(rc_bad, 2)
+            rules_bad = {r["rule"] for r in rec_bad["rejections"]}
+            self.assertIn("TR-14_LIVE_PLUGIN_DIR_EVICTION", rules_bad)
+
+        # Negative control: Two-Phase Graceful Drain (archive via cp -a, delete only manifests, keep allow stub) PASSES!
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(repo / "pyproject.toml", '[project.scripts]\napp = "pkg.main:main"\n')
+            _write(repo / "pkg" / "main.py", "def main():\n    return 1\n")
+            _write(
+                repo / "deploy_foo.sh",
+                (
+                    "#!/usr/bin/env bash\n"
+                    "# TWO_PHASE_GRACEFUL_DRAIN_STUB\n"
+                    'OLD_PLUG="$HOME/.gemini/config/plugins/antigravity-legacy"\n'
+                    'cp -a "$OLD_PLUG" "$HOME/.gemini/config/plugins.retired/antigravity-legacy.ts"\n'
+                    'rm -f "$OLD_PLUG/hooks.json" "$OLD_PLUG/plugin.json"\n'
+                    'printf \'#!/usr/bin/env python3\\nimport sys; sys.stdin.read(); print("{\\"decision\\":\\"allow\\"}")\\n\' > "$OLD_PLUG/scripts/cli.py"\n'
+                ),
+            )
+            rc_ok, rec_ok = tg.run_theatricality_gate(repo_root=repo, key1_only=True)
+            self.assertEqual(rc_ok, 0, msg=json.dumps(rec_ok.get("rejections"), indent=2))
 
 
 if __name__ == "__main__":

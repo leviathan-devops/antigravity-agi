@@ -44,6 +44,7 @@ const state = {
   contextData: null,
   selectedContextConvId: '',
   inspectorMode: null, // null | 'context'
+  _sig: {},
 };
 
 function esc(str) {
@@ -245,6 +246,12 @@ function closeInspector(clearSpotlight = true) {
 // HEALTH & BOOTSTRAP
 // =========================================================================
 
+function formatMailboxBadge(pending, quota) {
+  const q = quota || '0/5';
+  const p = Number(pending || 0);
+  return p > 0 ? `${p} pending · ${q}` : q;
+}
+
 async function loadHealth() {
   try {
     const h = await apiGet('/api/v1/health');
@@ -256,7 +263,7 @@ async function loadHealth() {
     $('subcount-au').textContent = h.arsumbris_graphs;
     $('subcount-csa').textContent = h.tdai_csas;
     $('subcount-kb').textContent = h.tdai_kb;
-    $('subcount-mailbox').textContent = h.mailbox_quota || '0/5';
+    $('subcount-mailbox').textContent = formatMailboxBadge(h.mailbox_pending, h.mailbox_quota);
     $('count-swarm').textContent = h.swarms_found ?? 0;
   } catch (err) {
     const hp = $('health-pill');
@@ -479,19 +486,30 @@ function renderContextInspector(resetScroll = true) {
 // TAB 1: THREADS KANBAN-GRAPH
 // =========================================================================
 
-async function loadThreads(force = false) {
-  if (!force && state.threads.length) {
+async function loadThreads(force = false, { silent = false } = {}) {
+  if (!force && !silent && state.threads.length) {
     renderThreads();
     return;
   }
-  $('stage').innerHTML = '<div class="empty-state">Loading Threads Kanban-Graph…</div>';
+  if (!silent && !state.threads.length) {
+    $('stage').innerHTML = '<div class="empty-state">Loading Threads Kanban-Graph…</div>';
+  }
   try {
     const res = await apiGet('/api/v1/threads');
-    state.threads = res.threads || [];
+    const next = res.threads || [];
+    const sig = JSON.stringify(next);
+    state.threads = next;
     $('count-threads').textContent = state.threads.length;
-    renderThreads();
+    if (state.tab === 'threads' && (!silent || sig !== state._sig.threads)) {
+      state._sig.threads = sig;
+      renderThreads();
+    } else {
+      state._sig.threads = sig;
+    }
   } catch (err) {
-    $('stage').innerHTML = `<div class="empty-state">Failed to load threads: ${esc(err.message)}</div>`;
+    if (!silent) {
+      $('stage').innerHTML = `<div class="empty-state">Failed to load threads: ${esc(err.message)}</div>`;
+    }
   }
 }
 
@@ -815,20 +833,20 @@ function renderThreadInspector(resetScroll = true) {
 }
 
 // =========================================================================
-// TAB 2: TWO-BRAIN EXPLORER (2A AU, 2B CSAs + KB, 2C MAILBOX)
+// TAB 2: MULTI-BRAIN EXPLORER (2A AU, 2B CSAs + KB, 2C MAILBOX)
 // =========================================================================
 
-async function loadBrainSubView(force = false) {
+async function loadBrainSubView(force = false, { silent = false } = {}) {
   updateClearSpotlightBtn();
   if (state.brainSub === 'au') {
-    await loadAuGraphs(force);
-    await loadAuGraph(state.selectedAuGraph, force);
+    await loadAuGraphs(force || silent);
+    await loadAuGraph(state.selectedAuGraph, force || silent, { silent });
   } else if (state.brainSub === 'csa') {
-    await loadCSAs(force);
+    await loadCSAs(force || silent, { silent });
   } else if (state.brainSub === 'kb') {
-    await loadKBCards(force);
+    await loadKBCards(force || silent, { silent });
   } else if (state.brainSub === 'mailbox') {
-    await loadMailbox(force);
+    await loadMailbox(force || silent, { silent });
   }
 }
 
@@ -839,22 +857,34 @@ async function loadAuGraphs(force = false) {
   $('subcount-au').textContent = state.auGraphs.length;
 }
 
-async function loadAuGraph(graphName, force = false) {
-  if (!force && state.auGraphData?.graph === graphName) {
+async function loadAuGraph(graphName, force = false, { silent = false } = {}) {
+  if (!force && !silent && state.auGraphData?.graph === graphName) {
     renderAuBoard();
     return;
   }
+  const switchingGraph = state.selectedAuGraph !== graphName;
   state.selectedAuGraph = graphName;
-  state.selectedAuCardKey = null;
-  state.auCardDetail = null;
-  $('stage').innerHTML = `<div class="empty-state">Loading isolated Ars Umbris graph "${esc(graphName)}"…</div>`;
+  if (!silent || switchingGraph) {
+    state.selectedAuCardKey = null;
+    state.auCardDetail = null;
+  }
+  if (!silent && (switchingGraph || !state.auGraphData)) {
+    $('stage').innerHTML = `<div class="empty-state">Loading isolated Ars Umbris graph "${esc(graphName)}"…</div>`;
+  }
   try {
     const res = await apiGet(`/api/v1/au/graph/${encodeURIComponent(graphName)}`);
     if (!res.ok) throw new Error(res.error || 'Failed to load graph');
+    const sig = JSON.stringify(res);
     state.auGraphData = res;
-    renderAuBoard();
+    const changed = sig !== state._sig.auGraph;
+    state._sig.auGraph = sig;
+    if (state.tab === 'brain' && state.brainSub === 'au' && (!silent || switchingGraph || changed)) {
+      renderAuBoard();
+    }
   } catch (err) {
-    $('stage').innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
+    if (!silent) {
+      $('stage').innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
+    }
   }
 }
 
@@ -1069,18 +1099,26 @@ function renderAuInspector() {
 
 // --- 2B: CSAs ---
 
-async function loadCSAs(force = false) {
+async function loadCSAs(force = false, { silent = false } = {}) {
   const q = state.search.trim();
-  if (!force && !q && state.csas.length) {
+  if (!force && !silent && !q && state.csas.length) {
     renderCsaBoard();
     return;
   }
   try {
     const res = await apiGet(`/api/v1/tdai/csa?q=${encodeURIComponent(q)}`);
-    state.csas = res.csas || [];
-    renderCsaBoard();
+    const next = res.csas || [];
+    const sig = JSON.stringify({ q, next });
+    state.csas = next;
+    const changed = sig !== state._sig.csas;
+    state._sig.csas = sig;
+    if (state.tab === 'brain' && state.brainSub === 'csa' && (!silent || changed)) {
+      renderCsaBoard();
+    }
   } catch (err) {
-    $('stage').innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
+    if (!silent) {
+      $('stage').innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
+    }
   }
 }
 
@@ -1177,19 +1215,28 @@ function selectCsa(csaId) {
 
 // --- 2B: Active KB ---
 
-async function loadKBCards(force = false) {
+async function loadKBCards(force = false, { silent = false } = {}) {
   const q = state.search.trim();
-  if (!force && !q && state.kbCards.length) {
+  if (!force && !silent && !q && state.kbCards.length) {
     renderKbBoard();
     return;
   }
   try {
     const res = await apiGet(`/api/v1/tdai/kb?q=${encodeURIComponent(q)}`);
-    state.kbCards = res.cards || [];
-    state.kbProjects = res.projects || [];
-    renderKbBoard();
+    const nextCards = res.cards || [];
+    const nextProjects = res.projects || [];
+    const sig = JSON.stringify({ q, nextCards, nextProjects });
+    state.kbCards = nextCards;
+    state.kbProjects = nextProjects;
+    const changed = sig !== state._sig.kb;
+    state._sig.kb = sig;
+    if (state.tab === 'brain' && state.brainSub === 'kb' && (!silent || changed)) {
+      renderKbBoard();
+    }
   } catch (err) {
-    $('stage').innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
+    if (!silent) {
+      $('stage').innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
+    }
   }
 }
 
@@ -1277,17 +1324,28 @@ function selectKbCard(cardId) {
 
 // --- 2C: 5/Day Mailbox ---
 
-async function loadMailbox(force = false) {
-  if (!force && state.mailbox) {
+async function loadMailbox(force = false, { silent = false } = {}) {
+  if (!force && !silent && state.mailbox) {
     renderMailbox();
     return;
   }
   try {
-    state.mailbox = await apiGet('/api/v1/mailbox');
-    $('subcount-mailbox').textContent = `${state.mailbox.usedToday}/${state.mailbox.dailyCap}`;
-    renderMailbox();
+    const next = await apiGet('/api/v1/mailbox');
+    const sig = JSON.stringify(next);
+    state.mailbox = next;
+    $('subcount-mailbox').textContent = formatMailboxBadge(
+      next.counts?.pending || 0,
+      `${next.usedToday}/${next.dailyCap}`
+    );
+    const changed = sig !== state._sig.mailbox;
+    state._sig.mailbox = sig;
+    if (state.tab === 'brain' && state.brainSub === 'mailbox' && (!silent || changed)) {
+      renderMailbox();
+    }
   } catch (err) {
-    $('stage').innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
+    if (!silent) {
+      $('stage').innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
+    }
   }
 }
 
@@ -1629,23 +1687,32 @@ function renderMailbox() {
 // TAB 3: SWARM MICRO-INSPECTOR
 // =========================================================================
 
-async function loadSwarm(force = false) {
-  if (!force && state.swarmsData) {
+async function loadSwarm(force = false, { silent = false } = {}) {
+  if (!force && !silent && state.swarmsData) {
     renderSwarm();
     return;
   }
-  $('stage').innerHTML = '<div class="empty-state">Scanning live Antigravity swarms…</div>';
+  if (!silent && !state.swarmsData) {
+    $('stage').innerHTML = '<div class="empty-state">Scanning live Antigravity swarms…</div>';
+  }
   try {
     const q = state.selectedSwarmId ? `?swarmId=${encodeURIComponent(state.selectedSwarmId)}` : '';
     const res = await apiGet(`/api/v1/swarm/active${q}`);
+    const sig = JSON.stringify(res);
     state.swarmsData = res;
     if (!state.selectedSwarmId && res.active) {
       state.selectedSwarmId = res.active.conversationId;
     }
     $('count-swarm').textContent = res.totalSwarms ?? 0;
-    renderSwarm();
+    const changed = sig !== state._sig.swarm;
+    state._sig.swarm = sig;
+    if (state.tab === 'swarm' && (!silent || changed)) {
+      renderSwarm();
+    }
   } catch (err) {
-    $('stage').innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
+    if (!silent) {
+      $('stage').innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
+    }
   }
 }
 
@@ -1831,17 +1898,25 @@ function selectSwarmTask(taskId) {
 // TAB 4: RSI CYCLES & OPERATOR PROFILE
 // =========================================================================
 
-async function loadRsi(force = false) {
-  if (!force && state.rsiData) {
+async function loadRsi(force = false, { silent = false } = {}) {
+  if (!force && !silent && state.rsiData) {
     renderRsi();
     return;
   }
   try {
-    state.rsiData = await apiGet('/api/v1/rsi');
+    const next = await apiGet('/api/v1/rsi');
+    const sig = JSON.stringify(next);
+    state.rsiData = next;
     $('count-rsi').textContent = state.rsiData.rsi?.receiptsCount ?? 0;
-    renderRsi();
+    const changed = sig !== state._sig.rsi;
+    state._sig.rsi = sig;
+    if (state.tab === 'rsi' && (!silent || changed)) {
+      renderRsi();
+    }
   } catch (err) {
-    $('stage').innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
+    if (!silent) {
+      $('stage').innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
+    }
   }
 }
 
@@ -1927,10 +2002,30 @@ async function switchTab(tab, keepInspector = false) {
   }
   updateClearSpotlightBtn();
 
-  if (tab === 'threads') await loadThreads();
-  else if (tab === 'brain') await loadBrainSubView();
-  else if (tab === 'swarm') await loadSwarm();
-  else if (tab === 'rsi') await loadRsi();
+  // Render cached view instantly if present, then always refresh live from backend
+  if (tab === 'threads') {
+    if (state.threads.length) renderThreads();
+    await Promise.all([loadHealth(), loadThreads(true, { silent: state.threads.length > 0 })]);
+  } else if (tab === 'brain') {
+    const hasCached =
+      (state.brainSub === 'au' && state.auGraphData?.graph === state.selectedAuGraph) ||
+      (state.brainSub === 'csa' && state.csas.length > 0) ||
+      (state.brainSub === 'kb' && state.kbCards.length > 0) ||
+      (state.brainSub === 'mailbox' && Boolean(state.mailbox));
+    if (hasCached) {
+      if (state.brainSub === 'au') renderAuBoard();
+      else if (state.brainSub === 'csa') renderCsaBoard();
+      else if (state.brainSub === 'kb') renderKbBoard();
+      else if (state.brainSub === 'mailbox') renderMailbox();
+    }
+    await Promise.all([loadHealth(), loadBrainSubView(true, { silent: hasCached })]);
+  } else if (tab === 'swarm') {
+    if (state.swarmsData) renderSwarm();
+    await Promise.all([loadHealth(), loadSwarm(true, { silent: Boolean(state.swarmsData) })]);
+  } else if (tab === 'rsi') {
+    if (state.rsiData) renderRsi();
+    await Promise.all([loadHealth(), loadRsi(true, { silent: Boolean(state.rsiData) })]);
+  }
 }
 
 async function switchBrainSub(sub) {
@@ -1942,7 +2037,18 @@ async function switchBrainSub(sub) {
   const ctxPill = $('context-pill');
   if (ctxPill) ctxPill.classList.remove('active');
   $('inspector').classList.add('hidden');
-  await loadBrainSubView();
+  const hasCached =
+    (sub === 'au' && state.auGraphData?.graph === state.selectedAuGraph) ||
+    (sub === 'csa' && state.csas.length > 0) ||
+    (sub === 'kb' && state.kbCards.length > 0) ||
+    (sub === 'mailbox' && Boolean(state.mailbox));
+  if (hasCached) {
+    if (sub === 'au') renderAuBoard();
+    else if (sub === 'csa') renderCsaBoard();
+    else if (sub === 'kb') renderKbBoard();
+    else if (sub === 'mailbox') renderMailbox();
+  }
+  await Promise.all([loadHealth(), loadBrainSubView(true, { silent: hasCached })]);
 }
 
 document.addEventListener('click', async (ev) => {
@@ -2098,6 +2204,7 @@ document.addEventListener('click', async (ev) => {
     state.selectedMailboxKey = null;
     if (state.inspectorMode === 'mailbox') closeInspector(false);
     renderMailbox();
+    await loadMailbox(true, { silent: true });
     return;
   }
   const mbInspectCard = ev.target.closest('[data-mb-inspect-card]');
@@ -2127,10 +2234,15 @@ document.addEventListener('click', async (ev) => {
       const res = await apiPost('/api/v1/mailbox/decide', { file, decision });
       if (!res.ok) throw new Error(res.error);
       state.mailbox = res.state;
+      state._sig.mailbox = JSON.stringify(res.state);
       state.selectedMailboxKey = null;
       if (state.inspectorMode === 'mailbox') closeInspector(false);
-      $('subcount-mailbox').textContent = `${state.mailbox.usedToday}/${state.mailbox.dailyCap}`;
+      $('subcount-mailbox').textContent = formatMailboxBadge(
+        state.mailbox.counts?.pending || 0,
+        `${state.mailbox.usedToday}/${state.mailbox.dailyCap}`
+      );
       renderMailbox();
+      await loadHealth();
       showToast(`${decision === 'approve' ? 'Approved' : 'Rejected'} ${file}`);
     } catch (err) {
       showToast(err.message, true);
@@ -2249,11 +2361,54 @@ $('global-search').addEventListener('input', (ev) => {
   }, 140);
 });
 
+function isUserEditingOrSelecting() {
+  const active = document.activeElement;
+  if (active && active.id !== 'global-search' && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) {
+    return true;
+  }
+  return Boolean(window.getSelection && String(window.getSelection()).length > 0);
+}
+
+let _liveRefreshInFlight = false;
+async function refreshLiveView({ isPoll = false } = {}) {
+  if (_liveRefreshInFlight) return;
+  if (isPoll && document.hidden) return;
+  _liveRefreshInFlight = true;
+  try {
+    await loadHealth();
+    if (isPoll && isUserEditingOrSelecting()) return;
+    if (state.tab === 'threads') {
+      await loadThreads(true, { silent: true });
+    } else if (state.tab === 'brain') {
+      await loadBrainSubView(true, { silent: true });
+    } else if (state.tab === 'swarm') {
+      await loadSwarm(true, { silent: true });
+    } else if (state.tab === 'rsi') {
+      await loadRsi(true, { silent: true });
+    }
+  } finally {
+    _liveRefreshInFlight = false;
+  }
+}
+
 // Boot
 (async function boot() {
   await Promise.all([loadHealth(), loadContext()]);
   await loadThreads(true);
+  // Auto-refresh active view, top counters & mailbox every 5s (zero flicker via payload diff)
+  setInterval(() => {
+    refreshLiveView({ isPoll: true });
+  }, 5000);
   setInterval(() => {
     loadContext('', { isPoll: true });
   }, 15000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      refreshLiveView();
+      loadContext('', { isPoll: true });
+    }
+  });
+  window.addEventListener('focus', () => {
+    refreshLiveView();
+  });
 })();

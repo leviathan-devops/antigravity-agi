@@ -63,7 +63,36 @@ def _state_dir() -> Path:
 def _goal_closure_db_path(db_override: str | Path | None = None) -> Path:
     if db_override:
         return Path(db_override).expanduser().resolve()
+    env_db = os.environ.get("AGY_GOAL_CLOSURE_DB", "").strip()
+    if env_db:
+        return Path(env_db).expanduser().resolve()
     return _state_dir() / "goal_closure.sqlite"
+
+
+def _is_ephemeral_tmp_path(p: Path) -> bool:
+    """Return True if path lives under /tmp, /var/tmp, or system temp directory."""
+    import tempfile
+
+    try:
+        rp = str(p.expanduser().resolve())
+    except OSError:
+        rp = str(p)
+    tmp_roots = {"/tmp", "/var/tmp"}
+    try:
+        tmp_roots.add(str(Path(tempfile.gettempdir()).resolve()))
+    except OSError:
+        pass
+    return any(rp == r or rp.startswith(r.rstrip("/") + "/") for r in tmp_roots)
+
+
+def _is_live_host_default_db(db_path: Path | None) -> bool:
+    if db_path is not None:
+        return False
+    if os.environ.get("AGY_CT_SANDBOX") == "1":
+        return False
+    if os.environ.get("AGY_GOAL_CLOSURE_DB", "").strip():
+        return False
+    return True
 
 
 def _signing_key(key_override: Path | None = None) -> bytes:
@@ -181,6 +210,14 @@ def mirror_ledger_to_sqlite(
     session_id: str = "",
 ) -> None:
     try:
+        resolved_lp = ledger_path.expanduser().resolve()
+        # Hard guard: NEVER mirror ephemeral /tmp/ unit-test ledgers into the live host SQLite DB!
+        if _is_ephemeral_tmp_path(resolved_lp) and _is_live_host_default_db(db_path):
+            sys.stderr.write(
+                f"[goal_closure_ledger] refusing to mirror ephemeral temp ledger '{resolved_lp}' into live host DB "
+                "(set AGY_CT_SANDBOX=1 + AGY_STATE_DIR or AGY_GOAL_CLOSURE_DB for isolated test mirroring)\n"
+            )
+            return
         project = str(data.get("project") or ledger_path.stem)
         src_dirs = sorted(str(Path(d).resolve()) for d in (data.get("src_dirs") or []))
         repo_sha = hashlib.sha256("\n".join(src_dirs).encode("utf-8")).hexdigest()[:16]
@@ -246,6 +283,116 @@ def mirror_ledger_to_sqlite(
             con.close()
     except (sqlite3.Error, OSError, ValueError) as exc:
         sys.stderr.write(f"[goal_closure_ledger] mirror_ledger_to_sqlite error: {type(exc).__name__}: {exc}\n")
+
+
+def prune_stale_contracts(
+    *,
+    db_path: Path | None = None,
+    session_id: str = "",
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Sanctioned cleanup: mark OPEN contracts whose ledger_path is in /tmp or missing on disk as CANCELLED."""
+    target_db = _goal_closure_db_path(db_path)
+    if not target_db.exists():
+        return {"ok": True, "code": "NO_DB", "db_path": str(target_db), "pruned_count": 0, "pruned": [], "remaining_open": 0}
+    con = open_closure_db(target_db)
+    try:
+        if session_id:
+            rows = con.execute(
+                "SELECT contract_id, project, phase, ledger_path, session_ids_json "
+                "FROM goal_contracts WHERE status = 'OPEN' AND session_ids_json LIKE '%' || ? || '%'",
+                (session_id,),
+            ).fetchall()
+        else:
+            rows = con.execute(
+                "SELECT contract_id, project, phase, ledger_path, session_ids_json "
+                "FROM goal_contracts WHERE status = 'OPEN'"
+            ).fetchall()
+        pruned: list[dict[str, Any]] = []
+        kept: list[dict[str, Any]] = []
+        for cid, proj, ph, lp, sids in rows:
+            lp_s = str(lp or "").strip()
+            p_obj = Path(lp_s).expanduser() if lp_s else None
+            is_tmp = bool(p_obj and _is_ephemeral_tmp_path(p_obj))
+            exists = bool(p_obj and p_obj.is_file())
+            if (not lp_s) or is_tmp or (not exists):
+                reason = "EPHEMERAL_TMP_LEDGER" if is_tmp else ("EMPTY_LEDGER_PATH" if not lp_s else "MISSING_LEDGER_FILE")
+                pruned.append({"contract_id": cid, "project": proj, "phase": ph, "ledger_path": lp_s, "reason": reason})
+            else:
+                kept.append({"contract_id": cid, "project": proj, "phase": ph, "ledger_path": lp_s})
+        if pruned and not dry_run:
+            now_ts = time.time()
+            con.executemany(
+                "UPDATE goal_contracts SET status = 'CANCELLED', phase = 'CANCELLED', updated_at = ? WHERE contract_id = ?",
+                [(now_ts, item["contract_id"]) for item in pruned],
+            )
+            con.commit()
+        rem_all = con.execute("SELECT COUNT(*) FROM goal_contracts WHERE status = 'OPEN'").fetchone()[0]
+        rem_sess = (
+            con.execute(
+                "SELECT COUNT(*) FROM goal_contracts WHERE status = 'OPEN' AND session_ids_json LIKE '%' || ? || '%'",
+                (session_id,),
+            ).fetchone()[0]
+            if session_id
+            else rem_all
+        )
+        return {
+            "ok": True,
+            "code": "DRY_RUN" if dry_run else "PRUNED_STALE_CONTRACTS",
+            "db_path": str(target_db),
+            "pruned_count": len(pruned),
+            "pruned": pruned,
+            "kept_open": kept,
+            "remaining_open": int(rem_all),
+            "remaining_open_for_session": int(rem_sess),
+        }
+    finally:
+        con.close()
+
+
+def cancel_goal_contracts(
+    *,
+    db_path: Path | None = None,
+    contract_id: str = "",
+    session_id: str = "",
+    reason: str = "",
+) -> dict[str, Any]:
+    """Sanctioned cancellation for `/goal cancel` or explicit contract revocation."""
+    if not contract_id and not session_id:
+        return {"ok": False, "code": "CANCEL_SCOPE_REQUIRED", "detail": "Provide --contract-id or --session-id."}
+    target_db = _goal_closure_db_path(db_path)
+    if not target_db.exists():
+        return {"ok": True, "code": "NO_DB", "db_path": str(target_db), "cancelled_count": 0, "cancelled": []}
+    con = open_closure_db(target_db)
+    try:
+        if contract_id:
+            rows = con.execute(
+                "SELECT contract_id, project, phase, ledger_path FROM goal_contracts WHERE status = 'OPEN' AND contract_id = ?",
+                (contract_id,),
+            ).fetchall()
+        else:
+            rows = con.execute(
+                "SELECT contract_id, project, phase, ledger_path FROM goal_contracts WHERE status = 'OPEN' AND session_ids_json LIKE '%' || ? || '%'",
+                (session_id,),
+            ).fetchall()
+        now_ts = time.time()
+        cancelled = [{"contract_id": r[0], "project": r[1], "prev_phase": r[2], "ledger_path": r[3]} for r in rows]
+        if cancelled:
+            con.executemany(
+                "UPDATE goal_contracts SET status = 'CANCELLED', phase = 'CANCELLED', updated_at = ? WHERE contract_id = ?",
+                [(now_ts, item["contract_id"]) for item in cancelled],
+            )
+            con.commit()
+        return {
+            "ok": True,
+            "code": "CONTRACTS_CANCELLED",
+            "db_path": str(target_db),
+            "reason": reason or "operator_cancel",
+            "cancelled_count": len(cancelled),
+            "cancelled": cancelled,
+        }
+    finally:
+        con.close()
 
 
 def resolve_active_session_id(explicit: str = "", data: dict[str, Any] | None = None) -> str:
@@ -1149,7 +1296,35 @@ def _cli_main() -> None:
     p_vc.add_argument("--src", action="append", default=[])
     p_vc.add_argument("--require-theatricality", action="store_true")
 
+    p_ps = sub.add_parser("prune-stale")
+    p_ps.add_argument("--session-id", default="")
+    p_ps.add_argument("--db-path", default="")
+    p_ps.add_argument("--dry-run", action="store_true")
+
+    p_cg = sub.add_parser("cancel-goal")
+    p_cg.add_argument("--contract-id", default="")
+    p_cg.add_argument("--session-id", default="")
+    p_cg.add_argument("--reason", default="")
+    p_cg.add_argument("--db-path", default="")
+
     args = ap.parse_args()
+    if args.cmd == "prune-stale":
+        res = prune_stale_contracts(
+            db_path=Path(args.db_path) if args.db_path else None,
+            session_id=args.session_id,
+            dry_run=bool(args.dry_run),
+        )
+        print(json.dumps(res, indent=2))
+        sys.exit(0 if res.get("ok") else 2)
+    if args.cmd == "cancel-goal":
+        res = cancel_goal_contracts(
+            db_path=Path(args.db_path) if args.db_path else None,
+            contract_id=args.contract_id,
+            session_id=args.session_id,
+            reason=args.reason,
+        )
+        print(json.dumps(res, indent=2))
+        sys.exit(0 if res.get("ok") else 2)
     if args.cmd == "verify-goal-closure":
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import testing_lifecycle_ledger as tll  # noqa: E402

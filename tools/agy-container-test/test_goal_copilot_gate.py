@@ -31,8 +31,18 @@ TLL_CLI = str(TOOLS_DIR / "testing_lifecycle_ledger.py")
 VALIDATOR_CLI = str(Path.home() / ".gemini/config/skills/goal-prompt/scripts/validate-goal-prompt.py")
 
 
+_GCG_SANDBOX_STATE_ROOT: Path | None = None
+
+
 def _run_cli(cli: str, *args: str, env_extra: dict[str, str] | None = None) -> tuple[int, dict]:
     env = dict(os.environ)
+    env.pop("ANTIGRAVITY_CONVERSATION_ID", None)
+    env.pop("AGY_SESSION_ID", None)
+    if _GCG_SANDBOX_STATE_ROOT is not None:
+        _GCG_SANDBOX_STATE_ROOT.mkdir(parents=True, exist_ok=True)
+        env["AGY_CT_SANDBOX"] = "1"
+        env["AGY_STATE_DIR"] = str(_GCG_SANDBOX_STATE_ROOT)
+        env["AGY_GOAL_CLOSURE_DB"] = str(_GCG_SANDBOX_STATE_ROOT / "goal_closure.sqlite")
     if env_extra:
         env.update(env_extra)
     res = subprocess.run([sys.executable, cli, *args], capture_output=True, text=True, env=env)
@@ -168,6 +178,19 @@ class TestGoalCopilotEngineV3(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.repo), "commit", "-q", "-m", "init baseline"], check=True)
 
         self.db_path = self.root / "goal_closure.sqlite"
+        self.state_dir = self.root / ".sandbox_state"
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        global _GCG_SANDBOX_STATE_ROOT
+        _GCG_SANDBOX_STATE_ROOT = self.state_dir
+        self._orig_env = {
+            k: os.environ.get(k)
+            for k in ("AGY_CT_SANDBOX", "AGY_STATE_DIR", "AGY_GOAL_CLOSURE_DB", "ANTIGRAVITY_CONVERSATION_ID", "AGY_SESSION_ID")
+        }
+        os.environ["AGY_CT_SANDBOX"] = "1"
+        os.environ["AGY_STATE_DIR"] = str(self.state_dir)
+        os.environ["AGY_GOAL_CLOSURE_DB"] = str(self.state_dir / "goal_closure.sqlite")
+        os.environ.pop("ANTIGRAVITY_CONVERSATION_ID", None)
+        os.environ.pop("AGY_SESSION_ID", None)
         self.contract_path = self.root / "goal_contract.json"
         self.goal_path = self.root / "GOAL_PROMPT.md"
         self.goal_path.write_text(
@@ -181,6 +204,13 @@ class TestGoalCopilotEngineV3(unittest.TestCase):
         )
 
     def tearDown(self) -> None:
+        global _GCG_SANDBOX_STATE_ROOT
+        _GCG_SANDBOX_STATE_ROOT = None
+        for k, v in self._orig_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
         self.td.cleanup()
 
     def test_01_validator_v3_rejects_broken_overnight_plutus_pin(self) -> None:

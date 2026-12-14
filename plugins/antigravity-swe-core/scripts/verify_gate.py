@@ -47,24 +47,24 @@ GR4_MIN_PROB = float(os.environ.get("AGY_GR4_MIN_PROB", "0.45"))
 # Writing custom lookalike wrapper UIs for these without upstream inspection & explicit override is FORBIDDEN.
 UPSTREAM_UI_REGISTRY: dict[str, dict[str, Any]] = {
     "tencentdb": {
-        "repo_roots": [str(Path.home() / "TencentDB-Agent-Memory")],
-        "native_ui": "~/TencentDB-Agent-Memory/MemoryPanel (Hono :8125 + React/Sigma/Graphology)",
+        "repo_roots": ["/home/leviathan/TencentDB-Agent-Memory"],
+        "native_ui": "/home/leviathan/TencentDB-Agent-Memory/MemoryPanel (Hono :8125 + React/Sigma/Graphology)",
     },
     "ars-umbris": {
-        "repo_roots": [str(Path.home() / "arsumbris"), str(Path.home() / "arsumbris-official")],
-        "native_ui": "~/arsumbris/au-host (Electron-Vite React 19 + 36 native projections)",
+        "repo_roots": ["/home/leviathan/arsumbris", "/home/leviathan/arsumbris-official"],
+        "native_ui": "/home/leviathan/arsumbris/au-host (Electron-Vite React 19 + 36 native projections)",
     },
     "arsumbris": {
-        "repo_roots": [str(Path.home() / "arsumbris"), str(Path.home() / "arsumbris-official")],
-        "native_ui": "~/arsumbris/au-host (Electron-Vite React 19 + 36 native projections)",
+        "repo_roots": ["/home/leviathan/arsumbris", "/home/leviathan/arsumbris-official"],
+        "native_ui": "/home/leviathan/arsumbris/au-host (Electron-Vite React 19 + 36 native projections)",
     },
-    "viewer": {
-        "repo_roots": [str(Path(os.environ.get("AGY_WORKSPACE", str(Path.home() / "Workspace"))) / "app")],
-        "native_ui": "$AGY_WORKSPACE/VIEWER (Viewer IDE + Backtest Room)",
+    "pinebox": {
+        "repo_roots": ["/home/leviathan/JARVIS_WORKSPACE/Shared_Workspace/PINEBOX"],
+        "native_ui": "/home/leviathan/JARVIS_WORKSPACE/Shared_Workspace/PINEBOX (Pinebox IDE + Backtest Room)",
     },
-    "app": {
-        "repo_roots": ["$AGY_WORKSPACE/APP"],
-        "native_ui": "$AGY_WORKSPACE/APP (App Trading Dashboard)",
+    "plutus": {
+        "repo_roots": ["/home/leviathan/JARVIS_WORKSPACE/Shared_Workspace/PLUTUS"],
+        "native_ui": "/home/leviathan/JARVIS_WORKSPACE/Shared_Workspace/PLUTUS (Plutus Trading Dashboard)",
     },
 }
 
@@ -300,7 +300,7 @@ _THREADS_CLI_WRITE_SUBCMDS_RE = re.compile(
     re.IGNORECASE,
 )
 _THREADS_RAW_MUTATION_RE = re.compile(
-    r"(?:(?:>|>>|\btee\b|\bcp\b|\bmv\b|\brm\b|\bsed\s+-i|\btruncate\b|\bpython3?\b|\bnode\b|\bbun\b|\bperl\b|\bruby\b|\bdd\b|\bbase64\b|\beval\b)[^\n|;&]*(?:/Antigravity/threads/|/Workspace/THREADS/|/\.omp/threads/|threads/store\.sqlite)|"
+    r"(?:(?:>|>>|\btee\b|\bcp\b|\bmv\b|\brm\b|\bsed\s+-i|\btruncate\b|\bpython3?\b|\bnode\b|\bbun\b|\bperl\b|\bruby\b|\bdd\b|\bbase64\b|\beval\b)[^\n|;&]*(?:/Antigravity/threads/|/Shared_Workspace/THREADS/|/\.omp/threads/|threads/store\.sqlite)|"
     r"\bsqlite3\b[^\n]*(?:store\.sqlite)[^\n]*\b(?:INSERT|UPDATE|DELETE|DROP|ALTER|REPLACE|CREATE)\b|"
     r"(?:\b(?:INSERT|UPDATE|DELETE|DROP|ALTER|REPLACE|CREATE)\b[^\n]*\|[^\n]*\bsqlite3\b[^\n]*store\.sqlite))",
     re.IGNORECASE,
@@ -409,7 +409,7 @@ def guard_threads_direct_write_bypass(payload: dict[str, Any]) -> dict[str, Any]
 
 # ── GATE 1D: Layer 2 Git Anti-Bypass & Hook-Tamper Wall (Scoped to Gated Repos) ──
 _GIT_BYPASS_ENV_RE = re.compile(
-    r"\b(?:GIT_HOOKS_PATH|GIT_CONFIG_PARAMETERS|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+|HUSKY|LEFTHOOK|SKIP_HOOKS|APP_REVIEW_SKIP)\s*=",
+    r"\b(?:GIT_HOOKS_PATH|GIT_CONFIG_PARAMETERS|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+|HUSKY|LEFTHOOK|SKIP_HOOKS|PLUTUS_REVIEW_SKIP)\s*=",
     re.IGNORECASE,
 )
 _GIT_TAMPER_PATH_RE = re.compile(
@@ -460,7 +460,7 @@ def _find_gated_git_repo(path_str: str) -> Path | None:
         try:
             if (cur / ".git").exists() and (
                 (cur / ".githooks" / "review_commit_hydrogen_high.py").is_file()
-                or (cur / ".githooks" / ".app-gated").exists()
+                or (cur / ".githooks" / ".plutus-gated").exists()
             ):
                 return cur
         except (PermissionError, OSError):
@@ -1709,7 +1709,7 @@ def record_post_tool_use(payload: dict[str, Any]) -> None:
             if srv == "ripwire" and t in ("edit_check", "quality_delta", "situational_awareness"):
                 st["last_ripwire_ts"] = now
                 changed = True
-            elif srv in ("computer-use", "agent-computer", "app-browser"):
+            elif srv in ("computer-use", "agent-computer", "plutus-browser"):
                 st["last_visual_ts"] = now
                 st["last_visual_path"] = f"mcp:{srv}:{t}"
                 changed = True
@@ -1720,7 +1720,7 @@ def record_post_tool_use(payload: dict[str, Any]) -> None:
                 st["last_ripwire_ts"] = now
                 changed = True
 
-        elif not has_error and tool_name.startswith(("mcp_app-browser_", "mcp_agent-computer_", "mcp_computer-use_")):
+        elif not has_error and tool_name.startswith(("mcp_plutus-browser_", "mcp_agent-computer_", "mcp_computer-use_")):
             st["last_visual_ts"] = now
             st["last_visual_path"] = f"mcp:{tool_name}"
             changed = True
@@ -1918,14 +1918,31 @@ def _extract_prior_assistant_plan(transcript_path: str, max_chars: int = 1200) -
 
 
 _GOAL_COMPLETE_CLAIM_RE = re.compile(
-    r"(?:<!--\s*GOAL_COMPLETE\s*-->|\b(?:goal\s+(?:is\s+)?complete|100%\s+(?:ready|verified|done)|ship[- ]ready\s+and\s+verified)\b)",
+    r"(?:<!--\s*GOAL_COMPLETE\s*-->|\b(?:this\s+goal\s+is\s+(?:now\s+)?complete|goal\s+closure\s+(?:is\s+)?(?:complete|verified)|GOAL_CLOSURE_VERIFIED)\b)",
     re.I,
 )
 
 
+def _is_dead_or_ephemeral_ledger(ledger_path: str) -> tuple[bool, str]:
+    """Return (is_dead_or_tmp, reason) for a goal_contracts.ledger_path value."""
+    lp = (ledger_path or "").strip()
+    if not lp:
+        return True, "EMPTY_LEDGER_PATH"
+    try:
+        resolved = str(Path(lp).expanduser().resolve())
+    except OSError:
+        resolved = lp
+    if resolved == "/tmp" or resolved.startswith("/tmp/") or resolved == "/var/tmp" or resolved.startswith("/var/tmp/"):
+        return True, "EPHEMERAL_TMP_LEDGER"
+    if not Path(resolved).is_file():
+        return True, "MISSING_LEDGER_FILE"
+    return False, ""
+
+
 def _check_goal_closure_stop_block(conv_id: str, payload: dict[str, Any], tpath: str) -> tuple[str | None, bool]:
-    """RT-03: Block Stop when goal_closure.sqlite holds an OPEN contract (phase != PHASE_Z2_LIVE_VERIFIED)
-    and the assistant attempts to declare goal completion. Returns (failure_msg_or_None, has_goal_complete_token)."""
+    """RT-03: Block Stop when goal_closure.sqlite holds a REAL live OPEN contract (non-/tmp/, existing on disk,
+    phase != PHASE_Z2_LIVE_VERIFIED) and the assistant explicitly declares goal completion.
+    Returns (failure_msg_or_None, has_goal_complete_token)."""
     if not conv_id:
         return None, False
     db_raw = os.environ.get("AGY_GOAL_CLOSURE_DB", "").strip()
@@ -1935,26 +1952,41 @@ def _check_goal_closure_stop_block(conv_id: str, payload: dict[str, Any], tpath:
     try:
         con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.5)
         try:
-            row = con.execute(
-                "SELECT contract_id, project, honest_class, phase, status "
+            rows = con.execute(
+                "SELECT contract_id, project, honest_class, phase, status, ledger_path "
                 "FROM goal_contracts "
                 "WHERE status = 'OPEN' AND session_ids_json LIKE '%' || ? || '%' "
-                "ORDER BY updated_at DESC LIMIT 1",
+                "ORDER BY updated_at DESC",
                 (conv_id,),
-            ).fetchone()
+            ).fetchall()
         finally:
             con.close()
     except sqlite3.Error as exc:
         sys.stderr.write(f"[verify_gate] GOAL_CLOSURE_DB_ERROR ({db_path}): {exc}\n")
         return None, False
-    if not row:
+    if not rows:
         return None, False
-    cid, proj, hclass, phase, _status = (
-        str(row[0]),
-        str(row[1] or "")[:120],
-        str(row[2] or "")[:60],
-        str(row[3] or ""),
-        str(row[4] or ""),
+
+    live_row = None
+    for cand in rows:
+        dead_or_tmp, skip_reason = _is_dead_or_ephemeral_ledger(str(cand[5] or ""))
+        if dead_or_tmp:
+            sys.stderr.write(
+                f"[verify_gate] skipping stale/ephemeral OPEN contract {cand[0]!r} ({skip_reason}: {cand[5]!r})\n"
+            )
+            continue
+        live_row = cand
+        break
+    if not live_row:
+        return None, False
+
+    cid, proj, hclass, phase, _status, _lpath = (
+        str(live_row[0]),
+        str(live_row[1] or "")[:120],
+        str(live_row[2] or "")[:60],
+        str(live_row[3] or ""),
+        str(live_row[4] or ""),
+        str(live_row[5] or ""),
     )
     if phase == "PHASE_Z2_LIVE_VERIFIED":
         return None, False
@@ -1976,8 +2008,10 @@ def _check_goal_closure_stop_block(conv_id: str, payload: dict[str, Any], tpath:
         except Exception as exc:
             sys.stderr.write(f"[verify_gate] GOAL_CLOSURE_TRANSCRIPT_READ_ERROR: {exc}\n")
 
-    has_token = "<!-- GOAL_COMPLETE -->" in final_text
-    if not has_token and not _GOAL_COMPLETE_CLAIM_RE.search(final_text):
+    # Strip fenced code blocks and inline code spans so quoting tokens in bug reports never trips Stop
+    prose_only = re.sub(r"```[\s\S]*?```|`[^`\n]+`", "", final_text)
+    has_token = "<!-- GOAL_COMPLETE -->" in prose_only
+    if not has_token and not _GOAL_COMPLETE_CLAIM_RE.search(prose_only):
         return None, False
 
     return (

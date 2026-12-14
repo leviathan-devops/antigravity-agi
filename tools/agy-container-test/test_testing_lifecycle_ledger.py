@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for testing_lifecycle_ledger.py (Monotonic Tree-SHA Release-Gate FSM v3.0)."""
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -8,18 +9,46 @@ import unittest
 from pathlib import Path
 
 CLI = str(Path(__file__).resolve().parent / "testing_lifecycle_ledger.py")
+_SANDBOX_STATE_ROOT: Path | None = None
 
 
-def _run(*args: str) -> tuple[int, dict]:
-    res = subprocess.run([sys.executable, CLI, *args], capture_output=True, text=True)
+def _sandbox_env(state_dir: Path | None = None) -> dict[str, str]:
+    env = dict(os.environ)
+    env.pop("ANTIGRAVITY_CONVERSATION_ID", None)
+    env.pop("AGY_SESSION_ID", None)
+    sdir = state_dir or _SANDBOX_STATE_ROOT
+    if sdir is not None:
+        sdir.mkdir(parents=True, exist_ok=True)
+        env["AGY_CT_SANDBOX"] = "1"
+        env["AGY_STATE_DIR"] = str(sdir)
+        env["AGY_GOAL_CLOSURE_DB"] = str(sdir / "goal_closure.sqlite")
+    return env
+
+
+def _run(*args: str, env_override: dict[str, str] | None = None) -> tuple[int, dict]:
+    env = env_override if env_override is not None else _sandbox_env()
+    res = subprocess.run([sys.executable, CLI, *args], capture_output=True, text=True, env=env)
     out = json.loads(res.stdout) if res.stdout.strip() else {"raw_stderr": res.stderr}
     return res.returncode, out
 
 
 class TestLifecycleLedger(unittest.TestCase):
     def setUp(self) -> None:
+        global _SANDBOX_STATE_ROOT
         self.td = tempfile.TemporaryDirectory()
         self.root = Path(self.td.name)
+        self.state_dir = self.root / ".sandbox_state"
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        _SANDBOX_STATE_ROOT = self.state_dir
+        self._orig_env = {
+            k: os.environ.get(k)
+            for k in ("AGY_CT_SANDBOX", "AGY_STATE_DIR", "AGY_GOAL_CLOSURE_DB", "ANTIGRAVITY_CONVERSATION_ID", "AGY_SESSION_ID")
+        }
+        os.environ["AGY_CT_SANDBOX"] = "1"
+        os.environ["AGY_STATE_DIR"] = str(self.state_dir)
+        os.environ["AGY_GOAL_CLOSURE_DB"] = str(self.state_dir / "goal_closure.sqlite")
+        os.environ.pop("ANTIGRAVITY_CONVERSATION_ID", None)
+        os.environ.pop("AGY_SESSION_ID", None)
         self.src = self.root / "plugin"
         self.src.mkdir()
         (self.src / "hook.py").write_text("def run(): return 1\n", encoding="utf-8")
@@ -29,6 +58,13 @@ class TestLifecycleLedger(unittest.TestCase):
         self.suites = json.dumps([{"name": "suite-a", "passed": True, "sqlite_health_ok": True, "host_invariance_ok": True}])
 
     def tearDown(self) -> None:
+        global _SANDBOX_STATE_ROOT
+        _SANDBOX_STATE_ROOT = None
+        for k, v in self._orig_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
         self.td.cleanup()
 
     def test_01_skip_phase_a_refused(self) -> None:
@@ -396,7 +432,7 @@ class TestLifecycleLedger(unittest.TestCase):
 
     def test_11_v34_ct_scaffold_generates_valid_kits_for_all_kinds(self) -> None:
         scaffolder = str(Path(CLI).resolve().parent / "ct_scaffold.py")
-        minter = str(Path(CLI).resolve().parents[1] / "skills/authoritative-container-testing-framework/scripts/mint_ct_jesl_cards.py")
+        minter = str(Path.home() / ".gemini/config/skills/authoritative-container-testing-framework/scripts/mint_ct_jesl_cards.py")
         runner = str(Path(CLI).resolve().parent / "hotseat_probe_runner.py")
         for kind in ("plugin", "mcp", "app", "library"):
             rdir = self.root / f"repo_{kind}"
@@ -434,6 +470,67 @@ class TestLifecycleLedger(unittest.TestCase):
                     capture_output=True, text=True,
                 )
                 self.assertEqual(hp.returncode, 2)
+
+    def test_12_tmp_ledger_never_poisons_live_host_db_and_prune_cancel_cli_works(self) -> None:
+        sys.path.insert(0, str(Path(CLI).resolve().parent))
+        import goal_closure_ledger as gcl
+        import sqlite3
+
+        # 1. AGY_GOAL_CLOSURE_DB env parity + explicit DB mirror works cleanly
+        custom_db = self.root / "custom_gc.sqlite"
+        env_custom = _sandbox_env(self.state_dir)
+        env_custom["AGY_GOAL_CLOSURE_DB"] = str(custom_db)
+        env_custom["ANTIGRAVITY_CONVERSATION_ID"] = "sess-unit-prune-1"
+        rc_st, _ = _run("status", "--ledger", self.ledger, "--project", "demo", "--src", str(self.src), "--write", env_override=env_custom)
+        self.assertEqual(rc_st, 0)
+        self.assertTrue(custom_db.is_file())
+
+        con = sqlite3.connect(str(custom_db))
+        try:
+            open_before = con.execute("SELECT COUNT(*) FROM goal_contracts WHERE status = 'OPEN'").fetchone()[0]
+        finally:
+            con.close()
+        self.assertEqual(open_before, 1)
+
+        # 2. prune-stale cancels /tmp/ OPEN contracts cleanly
+        gcl_cli = str(Path(CLI).resolve().parent / "goal_closure_ledger.py")
+        p_pr = subprocess.run(
+            [sys.executable, gcl_cli, "prune-stale", "--db-path", str(custom_db)],
+            capture_output=True, text=True, env=env_custom,
+        )
+        self.assertEqual(p_pr.returncode, 0, p_pr.stderr)
+        pr_out = json.loads(p_pr.stdout)
+        self.assertEqual(pr_out["pruned_count"], 1)
+        self.assertEqual(pr_out["remaining_open"], 0)
+
+        # 3. cancel-goal cancels non-tmp active contract cleanly
+        rc_st2, _ = _run("status", "--ledger", self.ledger, "--project", "real-proj", "--src", str(self.src), "--write", env_override=env_custom)
+        self.assertEqual(rc_st2, 0)
+        p_cn = subprocess.run(
+            [sys.executable, gcl_cli, "cancel-goal", "--session-id", "sess-unit-prune-1", "--db-path", str(custom_db), "--reason", "user_cancel"],
+            capture_output=True, text=True, env=env_custom,
+        )
+        self.assertEqual(p_cn.returncode, 0, p_cn.stderr)
+        cn_out = json.loads(p_cn.stdout)
+        self.assertEqual(cn_out["cancelled_count"], 1)
+
+        # 4. Unsandboxed /tmp/ ledger MUST refuse mirroring to live host DB (0 rows written!)
+        fake_home = self.root / "fake_home"
+        fake_home.mkdir()
+        uns_ledger = str(self.root / "unsandboxed_demo_ledger.json")
+        env_unsandboxed = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": str(fake_home),
+            "ANTIGRAVITY_CONVERSATION_ID": "sess-live-no-poison",
+        }
+        p_uns = subprocess.run(
+            [sys.executable, CLI, "status", "--ledger", uns_ledger, "--project", "demo", "--src", str(self.src), "--write"],
+            capture_output=True, text=True, env=env_unsandboxed,
+        )
+        self.assertEqual(p_uns.returncode, 0, p_uns.stderr)
+        self.assertIn("refusing to mirror ephemeral temp ledger", p_uns.stderr)
+        live_db_under_fake_home = fake_home / ".gemini/config/state/goal_closure.sqlite"
+        self.assertFalse(live_db_under_fake_home.exists())
 
 
 if __name__ == "__main__":

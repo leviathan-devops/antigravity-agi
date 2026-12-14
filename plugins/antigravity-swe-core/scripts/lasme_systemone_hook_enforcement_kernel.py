@@ -763,6 +763,10 @@ def scan_stubs_lasme(paths: list[str], conv_id: str = "") -> list[str]:
 
 # ── 6. Stop: Adversarial Zero-Trust Deliverable Audit (GR-5, GR-6, GR-7) ────
 _FILE_LINK_RE = re.compile(r"file://(/[A-Za-z0-9._~%/+@\-][^)\s\"'>#`]*)")
+_FILE_LINK_WITH_FRAG_RE = re.compile(r"file://(/[A-Za-z0-9._~%/+@\-][^)\s\"'>#`]*)(#[^\s)\"'>`]*)?")
+_LINE_ANCHOR_RE = re.compile(r"^#L\d+(?:-L?\d+)?$", re.I)
+_HTML_STANDALONE_PREVIEW_MARKERS = ("/tmp/", "/var/tmp/", "/brain/", "/scratch/", "/artifacts/")
+_INCOMING_USER_IMAGE_MARKERS = ("/.user_uploaded/", "/intercom-attachments/")
 
 
 def _extract_turn_tool_evidence(transcript_path: str) -> tuple[list[str], list[str]]:
@@ -1028,7 +1032,14 @@ def evaluate_zero_trust_stop_audit(payload: dict[str, Any], st: dict[str, Any]) 
     tool_calls_summary, read_imgs_this_turn = _extract_turn_tool_evidence(tpath)
     turn_outcomes = _extract_turn_outcomes(tpath)
     prose_no_code = re.sub(r"```[\s\S]*?```|`[^`\n]+`", "", final_text)
-    cited_paths = list(dict.fromkeys(urllib.parse.unquote(p) for p in _FILE_LINK_RE.findall(prose_no_code)))
+    raw_link_matches = [
+        (urllib.parse.unquote(p), (frag or ""))
+        for p, frag in _FILE_LINK_WITH_FRAG_RE.findall(prose_no_code)
+    ]
+    cited_paths = list(dict.fromkeys(p for p, _ in raw_link_matches))
+    cited_frags: dict[str, list[str]] = {}
+    for p, frag in raw_link_matches:
+        cited_frags.setdefault(p, []).append(frag)
 
     # ── GR-7a: Phantom File Link Verification (every file:/// link MUST exist on disk!) ──
     for cp in cited_paths[:16]:
@@ -1036,7 +1047,9 @@ def evaluate_zero_trust_stop_audit(payload: dict[str, Any], st: dict[str, Any]) 
             failures.append(f"GR7_PHANTOM_FILE_LINK: Final response links '{cp}', which does NOT exist on disk.")
 
     # ── GR-6: Raw file:///...html Visual Delivery Refusal ──
-    # Bug #1 Fix: NEVER truncate operator request to 800 chars; extract full text and head+tail window (>=2600 chars)
+    # Only block standalone rendered HTML preview/mockup deliverables (e.g., /tmp/demo.html or brain/preview.html
+    # with no #L<line> source anchor and no live screenshot/MP4 proof). NEVER hijack code-review / bug-report
+    # source citations like `[index.html](file:///.../plugins/jarvis-cortex/sidecars/cortex/index.html#L42)`.
     reqs = extract_clean_user_requests(tpath, limit=2, max_chars_each=0)
     if reqs and len(reqs[-1]["text"]) <= 80 and len(reqs) >= 2:
         last_user_x = reqs[-2]["text"] + "\n" + reqs[-1]["text"]
@@ -1046,10 +1059,19 @@ def evaluate_zero_trust_stop_audit(payload: dict[str, Any], st: dict[str, Any]) 
         last_user_x = str(payload.get("lastUserInput") or "")
     mp4_paths = [Path(cp) for cp in cited_paths if cp.lower().endswith(".mp4")]
     existing_mp4s = [m for m in mp4_paths if m.exists()]
+    png_paths_all = [Path(cp) for cp in cited_paths if cp.lower().endswith((".png", ".jpg", ".jpeg", ".webp")) and Path(cp).exists()]
+    turn_ui_set = {str(Path(u).expanduser()) for u in (st.get("turn_ui_files") or [])}
     for cp in cited_paths:
         if cp.lower().endswith((".html", ".htm")):
-            # Allow if user explicitly asked for HTML source code OR when a REAL existing MP4 is delivered alongside the HTML render source
-            if not existing_mp4s and not re.search(r"\b(?:html\s+(?:source|code|file)|raw\s+html)\b", last_user_x, re.I):
+            frags = cited_frags.get(cp, [])
+            is_line_citation = bool(frags) and all(_LINE_ANCHOR_RE.match(f) for f in frags if f) and any(frags)
+            is_standalone_preview = any(m in cp for m in _HTML_STANDALONE_PREVIEW_MARKERS)
+            was_edited_this_turn = cp in turn_ui_set
+            # Skip source-code line citations and existing untouched plugin/app HTML source references
+            if is_line_citation or (not is_standalone_preview and not was_edited_this_turn):
+                continue
+            # Allow if user explicitly asked for HTML source code OR real visual proof (MP4 / screenshot) accompanies it
+            if not existing_mp4s and not png_paths_all and not re.search(r"\b(?:html\s+(?:source|code|file)|raw\s+html)\b", last_user_x, re.I):
                 failures.append(
                     f"GR6_RAW_HTML_VISUAL_LINK: Final response hands the operator a raw file link '{Path(cp).name}'. "
                     "Antigravity opens file://*.html as raw HTML source code in the editor, NOT a rendered visual! "
@@ -1060,8 +1082,12 @@ def evaluate_zero_trust_stop_audit(payload: dict[str, Any], st: dict[str, Any]) 
     for mp4 in mp4_paths[:2]:
         failures.extend(_probe_and_audit_mp4(mp4, read_imgs_this_turn))
 
-    # Also multimodal-check any newly referenced PNG screenshots for login/error screens
-    png_paths = [Path(cp) for cp in cited_paths if cp.lower().endswith((".png", ".jpg", ".jpeg")) and Path(cp).exists()]
+    # Also multimodal-check any newly generated/delivered PNG screenshots for login/error screens
+    # (skip incoming user/intercom bug-report attachments!)
+    png_paths = [
+        p for p in png_paths_all
+        if not any(m in str(p) for m in _INCOMING_USER_IMAGE_MARKERS)
+    ]
     if png_paths and not mp4_paths:
         for img in png_paths[:2]:
             ans_map, st_mm = systemone_multimodal(
