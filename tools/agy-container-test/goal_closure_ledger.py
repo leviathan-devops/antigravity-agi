@@ -150,7 +150,7 @@ def open_closure_db(db_path: Path | None = None) -> sqlite3.Connection:
             blueprint_sha256 TEXT NOT NULL DEFAULT '',
             honest_class TEXT NOT NULL DEFAULT 'product_tui',
             session_ids_json TEXT NOT NULL DEFAULT '[]',
-            status TEXT NOT NULL DEFAULT 'CONTRACT_PENDING',
+            status TEXT NOT NULL DEFAULT 'OPEN',
             ledger_path TEXT NOT NULL DEFAULT '',
             current_tree_sha256 TEXT NOT NULL DEFAULT '',
             phase TEXT NOT NULL DEFAULT 'PHASE_A_ANTI_REGRESSION',
@@ -195,7 +195,16 @@ def mirror_ledger_to_sqlite(
                 sids.append(session_id)
             open_defs = len([d for d in (data.get("defects") or []) if d.get("status") != "CLOSED"])
             phase = str(data.get("phase") or "PHASE_A_ANTI_REGRESSION")
-            status = "GOAL_CLOSURE_VERIFIED" if phase == "PHASE_Z2_LIVE_VERIFIED" and open_defs == 0 else phase
+            # Align SQLite `status` strictly with live hook queries:
+            #   - verify_gate.py:1941 & epochseal_continuity_core.py:945 query `WHERE status = 'OPEN'`
+            #   - bic_goal_adapter.py:214 treats `status IN ('CLOSED','COMPLETED')` as closed
+            # Never shove `phase` into `status` (which broke WHERE status='OPEN' on every active contract!).
+            if phase == "PHASE_Z2_LIVE_VERIFIED" and open_defs == 0:
+                status = "CLOSED"
+            elif phase in ("PLATEAU_HANDOFF", "CANCELLED"):
+                status = phase
+            else:
+                status = "OPEN"
             con.execute(
                 """
                 INSERT INTO goal_contracts(
@@ -1033,7 +1042,7 @@ def check_git_clean(repo_roots: list[str | Path], allow_untracked: bool = False)
 
 
 def _cli_main() -> None:
-    ap = argparse.ArgumentParser(description="Unified Tamper-Proof Goal-Closure Engine v3.1")
+    ap = argparse.ArgumentParser(description="Unified Tamper-Proof Goal-Closure & Mechanical Co-Pilot Engine v3.2")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_r = sub.add_parser("check-reachability")
@@ -1062,6 +1071,9 @@ def _cli_main() -> None:
     p_g = sub.add_parser("check-git-clean")
     p_g.add_argument("--repo", action="append", required=True)
 
+    p_gh = sub.add_parser("check-git-hooks")
+    p_gh.add_argument("--repo", required=True)
+
     p_hs = sub.add_parser("verify-hotseat-receipt")
     p_hs.add_argument("--receipt", required=True)
     p_hs.add_argument("--expected-tree-sha", default="")
@@ -1073,7 +1085,73 @@ def _cli_main() -> None:
     p_tg.add_argument("--expected-tree-sha", default="")
     p_tg.add_argument("--allow-key1-only", action="store_true")
 
+    p_ig = sub.add_parser("init-goal")
+    p_ig.add_argument("--contract", required=True)
+    p_ig.add_argument("--goal", required=True)
+    p_ig.add_argument("--repo", required=True)
+    p_ig.add_argument("--src", action="append", default=[])
+    p_ig.add_argument("--project", default="")
+    p_ig.add_argument("--session-id", default="")
+    p_ig.add_argument("--allow-thin-pin", action="store_true")
+    p_ig.add_argument("--db-path", default="")
+
+    p_cc = sub.add_parser("check-commit")
+    p_cc.add_argument("--contract", required=True)
+    p_cc.add_argument("--note", default="")
+    p_cc.add_argument("--dry-run", action="store_true")
+    p_cc.add_argument("--db-path", default="")
+
+    p_ph = sub.add_parser("stamp-plateau-handoff")
+    p_ph.add_argument("--contract", required=True)
+    p_ph.add_argument("--reason", required=True)
+    p_ph.add_argument("--exhibit", action="append", required=True)
+    p_ph.add_argument("--db-path", default="")
+
+    p_vc = sub.add_parser("verify-goal-closure")
+    p_vc.add_argument("--ledger", required=True)
+    p_vc.add_argument("--src", action="append", default=[])
+    p_vc.add_argument("--require-theatricality", action="store_true")
+
     args = ap.parse_args()
+    if args.cmd == "verify-goal-closure":
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import testing_lifecycle_ledger as tll  # noqa: E402
+
+        tll.cmd_verify_goal_closure(args)
+        return
+    if args.cmd in ("init-goal", "check-commit", "stamp-plateau-handoff", "check-git-hooks"):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import goal_copilot_gate as gcg  # noqa: E402
+
+        if args.cmd == "check-git-hooks":
+            res = gcg.check_git_hooks_wired(args.repo)
+        elif args.cmd == "init-goal":
+            res = gcg.init_goal_contract(
+                contract_path=Path(args.contract),
+                goal_path=Path(args.goal),
+                repo_root=Path(args.repo),
+                src_dirs=args.src or [args.repo],
+                project=args.project,
+                session_id=args.session_id,
+                allow_thin_pin=bool(args.allow_thin_pin),
+                db_path=Path(args.db_path) if args.db_path else None,
+            )
+        elif args.cmd == "check-commit":
+            res = gcg.check_commit(
+                contract_path=Path(args.contract),
+                commit_note=args.note,
+                dry_run=bool(args.dry_run),
+                db_path=Path(args.db_path) if args.db_path else None,
+            )
+        else:
+            res = gcg.stamp_plateau_handoff(
+                contract_path=Path(args.contract),
+                reason=args.reason,
+                exhibits=list(args.exhibit),
+                db_path=Path(args.db_path) if args.db_path else None,
+            )
+        print(json.dumps(res, indent=2))
+        sys.exit(0 if res.get("ok") else 2)
     if args.cmd == "check-reachability":
         op = {x.strip() for x in args.operator_only.split(",") if x.strip()}
         res = audit_cli_reachability(args.cli, args.caller_root, operator_cli_only=op)

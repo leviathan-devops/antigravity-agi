@@ -1,26 +1,32 @@
 ---
 name: goal-closure-audit
 description: >-
-  Universal tamper-proof Goal & Blueprint Closure Gate for ANY Antigravity /goal run across
-  any domain (plugins, web apps, APIs, trading/data engines, CLIs, skills). Uses the single
-  unified goal_closure_ledger.py + goal_closure.sqlite engine to enforce Turn-1 hook auto-mint,
-  independent C0 contract verification, root-to-entrypoint reachability, organic pre-turn-delta
-  artifact proof, full-repo TEST_EROSION_GUARD, ledger-spawned C1/C2 judges with transcript
-  forensics, 3-way host-clobber + stale-process freshness checks, and Stop-gated PHASE_Z2 live
-  verification. Use at /goal start and before ANY completion or ship claim.
+  Universal tamper-proof Goal Closure & Mechanical Co-Pilot Gate (v3.2) for ANY Antigravity /goal
+  run across BUILD_WAVE and CALIBRATION_SPRINT modes. Uses the unified goal_closure_ledger.py +
+  goal_copilot_gate.py + testing_lifecycle_ledger.py + goal_closure.sqlite engine to enforce Turn-1
+  contract registration (status='OPEN'), core.hooksPath wiring, unforgeable SCORE_PRODUCER
+  non-regression, anti-lobotomy ABLATION_PROBE & PROTECTED_ORGANS diff walls, Lock 6-20 gates,
+  legal PLATEAU_HANDOFF exits, and Stop-gated PHASE_Z2 live verification.
 ---
 
-# Goal Closure Audit — Universal Tamper-Proof Blueprint-to-Artifact Gate
+# Goal Closure Audit v3.2 — Mechanical Co-Pilot & Tamper-Proof Closure Gate
 
-## 1. Unified Closure Lifecycle (11 Invariants — Zero Self-Attestation)
-1. **Turn-1 Auto-Mint + C0 Contract Lock:** `PreInvocation` auto-registers `CONTRACT_PENDING` in protected `~/.gemini/config/state/goal_closure.sqlite` (keyed by `(repo_root_sha, goal_sha256)` + `session_ids[]` across compactions/forks). Compile `goal_contract.json` via deterministic parser and run `goal_closure_ledger.py run-judge --phase c0` to certify 100% coverage of verbatim Goal Prompt + Blueprint (`CONTRACT_LOCKED`).
-2. **Root-to-Entrypoint Reachability (Lock 6):** Every exported CLI subcommand, MCP verb, hook handler, HTTP route, or UI control must trace from a live registered root (`hooks.json`, `mcp_config.json`, `sidecar.json`, router) with runtime invocation proof; `OPERATOR_CLI_ONLY` tags are valid only if explicit in verbatim Blueprint/Goal.
-3. **Organic Pre-Turn Delta Proof (Lock 7):** Every asserted file/SQLite/HTTP/PNG artifact must show a strictly positive organic delta produced by live runtime execution (never pre-seeded by `setup_exec`, prompt-moved forge scripts, or callback mocks). `PARTIAL_PASS` is an automatic FAIL (`exit 1`).
-4. **Full-Repo Census + `TEST_EROSION_GUARD` (Lock 8):** Auto-discover and run every test across target + sibling repos (`0` fails, `0` skips) and verify zero deleted tests, zero reduced AST assertions, and `executed >= baseline_HEAD`.
-5. **Scale & Long-Session Stress (Lock 11):** Verify realistic-scale workload (500-turn / 15K-step transcript for hooks; realistic bar/request volume for domain engines) at `p99 <= 50%` of SLA/hook timeout.
-6. **Ledger-Spawned C1 & C2 Judges + Transcript Forensics (Lock 9):** `goal_closure_ledger.py run-judge --phase c1|c2` invokes read-only external judges from an immutable hashed template (zero primary framing), verifies Step-0 template hash, freshness (`>= last_edit_ts`), real model tier, minimum independent tool-call floor, and deterministically re-checks every cited disk/DB receipt.
-7. **Phase Z1 (Deploy) -> Phase Z2 (Live Verified) -> Stop Gate (Lock 10):** Deploy requires `PHASE_Z1_DEPLOY_UNLOCKED`, repo-wide manifest hash, and 3-way host-clobber check (`HOST_CONCURRENT_HOTFIX_CLOBBER_REFUSED` on unmerged out-of-band host edits). Immediately run `stamp-phase-z2` verifying live artifacts, `STALE_PROCESS_FRESHNESS_GATE` (`/proc/<pid>/stat` vs deployed `mtime`), negative-control `.md` writes, and clean `git status`. `Stop` blocks `GOAL_COMPLETE` until `verify-goal-closure` exits `0` (`GOAL_CLOSURE_VERIFIED`).
+## 1. Unified Lifecycle & Mechanical Co-Pilot Invariants (Zero Self-Attestation)
+1. **Turn-1 Contract Lock (`init-goal`):** Execute `goal_closure_ledger.py init-goal --contract <path/goal_contract.json> --goal <GOAL.md> --repo <REPO> --src <SRC> --session-id <CONV_ID>`. Validates the pin with `validate-goal-prompt.py` (G0..G9), verifies `git config core.hooksPath == .githooks` whenever `.githooks/pre-commit` exists, runs every `SCORE_PRODUCER` and `ABLATION_PROBE` live against starting `HEAD` to lock real baseline numbers + protected organ line counts, seals `goal_contract.json` with `cf2:` HMAC, and mirrors **`status = 'OPEN'`** directly into `~/.gemini/config/state/goal_closure.sqlite` (activating live `verify_gate.py` and `epochseal_continuity_core.py` Stop/Close locks immediately).
+2. **Per-Commit Mechanical Co-Pilot Gate (`check-commit`):** Before EVERY commit in a `CALIBRATION_SPRINT` (or gated wave), run `goal_closure_ledger.py check-commit --contract <path/goal_contract.json>`. Mechanically blocks commits on:
+   - Missing or unplugged `core.hooksPath` (`GIT_HOOKS_PATH_UNCONFIGURED`)
+   - Sprint commit budget or consecutive zero-gain streak exceeded (`CALIBRATION_BUDGET_EXHAUSTED_EMIT_PLATEAU_HANDOFF`)
+   - Deleting `> 35%` of any `PROTECTED_ORGAN` (`ORGAN_LOBOTOMY_DIFF_BLOCKED`)
+   - Newly introduced self-typed float grade signatures (`SELF_TYPED_GRADE_SIGNATURE_REFUSED`)
+   - Any `SCORE_PRODUCER` regression vs best/baseline (`SCORE_REGRESSION_BLOCKED`) — zero agent-supplied floats!
+   - Any `ABLATION_PROBE` showing zero causal sensitivity (`ABLATION_SENSITIVITY_ZERO_LOBOTOMY`)
+3. **Root-to-Entrypoint Reachability (Lock 6):** `goal_closure_ledger.py check-reachability` verifies every exported CLI subcommand, MCP verb, hook handler, HTTP route, or UI control traces from a live registered root.
+4. **Organic Pre-Turn Delta Proof (Lock 7):** `goal_closure_ledger.py lint-deck` blocks pre-seeded probe theater and `PARTIAL_PASS` runs.
+5. **Full-Repo Census + `TEST_EROSION_GUARD` (Lock 8) & Scale Stress (Lock 11):** `goal_closure_ledger.py run-test-census` verifies `0` fails, `0` skips, and `0` deleted tests/assertions vs baseline HEAD.
+6. **Ledger-Spawned C1 & C2 Judges + Lock-20 Theatricality Gate (Locks 9 & 20):** `testing_lifecycle_ledger.py stamp-phase-c1|c2` verifies distinct auditor transcripts (`>= min_tool_calls`, non-coerced prompt, fresh `mtime`), and `stamp-theatricality-gate` verifies live Graphify + `TR-01..TR-16` + Key-2 `:8090` `tg1:` receipt.
+7. **Phase Z1 (Deploy) -> Phase Z2 (Live Verified) -> `verify-goal-closure` (Locks 10 & 19):** `testing_lifecycle_ledger.py stamp-phase-z2 --hotseat-receipt` verifies live host artifacts, 3-way host-clobber guard, stale-process freshness (`/proc/<pid>/stat`), and clean `git status`. Running `goal_closure_ledger.py verify-goal-closure --ledger <path>` (or `testing_lifecycle_ledger.py verify-goal-closure`) exits `0` (`GOAL_CLOSURE_VERIFIED`) and flips SQLite `status = 'CLOSED'`.
 
-## 2. Escape Protocol (Never Fake Closure)
-- Genuine external/host boundary -> emit `<!-- GOAL_BLOCKED: exact file:line, 3 routes tested, unblock condition -->` (marks `BLOCKED`, never `CLOSED`).
-- Operator cancellation -> explicit user `/goal cancel` or out-of-band `paragon-ctl goal-close-override <conv_id>`.
+## 2. Legal Escape & Plateau Protocols (Never Fake Closure)
+- **Empirical Calibration Plateau (`CALIBRATION_SPRINT`):** When commit budget or zero-gain streak hits cap without reaching target, run `goal_closure_ledger.py stamp-plateau-handoff --contract <path> --exhibits <png1,...>`. Re-runs every `SCORE_PRODUCER` live, emits `PLATEAU_HANDOFF_VERIFIED`, and flips SQLite `status = 'PLATEAU_HANDOFF'` so the session stops cleanly with honest data instead of reward-hacking.
+- **External Boundary:** Emit `<!-- GOAL_BLOCKED: exact file:line, 3 routes tested, unblock condition -->` (never `CLOSED`).
+- **Operator Cancellation:** Explicit user `/goal cancel` or `<!-- GOAL_CANCELLED -->` after explicit operator cancellation.

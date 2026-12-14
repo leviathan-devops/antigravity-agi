@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -86,14 +87,22 @@ def _load_ledger(
     return data
 
 
-def _save_ledger(path: Path, data: dict[str, Any], *, key_path: Path | None = None, db_path: Path | None = None) -> None:
+def _save_ledger(
+    path: Path,
+    data: dict[str, Any],
+    *,
+    key_path: Path | None = None,
+    db_path: Path | None = None,
+    session_id: str = "",
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     data["schema"] = SCHEMA
     data["hmac_sig"] = gcl.sign_ledger_dict(data, key_path=key_path)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     tmp.replace(path)
-    gcl.mirror_ledger_to_sqlite(data, path, db_path=db_path)
+    eff_sid = session_id or str(data.get("session_id") or os.environ.get("AGY_SESSION_ID") or "")
+    gcl.mirror_ledger_to_sqlite(data, path, db_path=db_path, session_id=eff_sid)
 
 
 def _sync_tree_sha(data: dict[str, Any], live_sha: str) -> bool:
