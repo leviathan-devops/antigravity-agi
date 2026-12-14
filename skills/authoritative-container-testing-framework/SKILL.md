@@ -12,7 +12,7 @@ description: Authoritative Container Testing Framework v3.4 for Google Antigravi
 > 4. **Phase C2 (Fresh Zero-Context Hydrogen Final Sign-Off + Locks 9, 15, 18):** A **brand-new** Hydrogen auditor (`auditor_id != C1`) audits verbatim Goal Prompt + Blueprint + diff + receipts + archived consumer `.md` + `hook_injections/` + anti-theater (`scope_ok=true, anti_theater_ok=true` → `PHASE_Z_DEPLOY_UNLOCKED`). **Any edit changes `tree_sha256` and invalidates all downstream stamps.**
 > 5. **Phase Z1 -> Z2 (Gated Deploy + Mechanical Live Hot-Seat + Locks 10 & 19):** `deploy.sh --release-gate` enforces repo-wide manifest hash + 3-way host-clobber guard + Desktop `2.36.0` MCP/sidecar reload, followed immediately by **`hotseat_probe_runner.py`** (emitting HMAC-signed `hotseat_receipt.json`) and **`stamp-phase-z2 --hotseat-receipt --deploy-ts`** (requiring `fresh >= 1` via `/proc/<pid>/cwd`, `stale == 0`, `artifact.mtime >= deploy_ts`, `error_log_delta == 0`, dual-actor parity, clean git → `PHASE_Z2_LIVE_VERIFIED`).
 
-> **Scope Boundary (Anti-Castration Law):** `L5` `bwrap` CLI containers are STRICTLY for **agent/harness/plugin/hook/MCP/workflow runtimes**. Pure domain codebases (`app`, `library`: DomainApp/ChartViewer market engines, web frontends, video pipelines, math/data libraries) use `ct_scaffold.py --kind app|library` (`L0..L4` + `L6` + `L7` `hotseat_probe_runner.py`) without `bwrap`.
+> **Scope Boundary (Anti-Castration Law):** `L5` `bwrap` CLI containers are STRICTLY for **agent/harness/plugin/hook/MCP/workflow runtimes**. Pure domain codebases (`app`, `library`: Plutus/Pinebox market engines, web frontends, video pipelines, math/data libraries) use `ct_scaffold.py --kind app|library` (`L0..L4` + `L6` + `L7` `hotseat_probe_runner.py`) without `bwrap`.
 
 ---
 
@@ -36,9 +36,9 @@ Every implementation plan, spec, or blueprint MUST pre-declare a concrete **`L0.
 | Layer | Mandatory Verification Scope |
 | :--- | :--- |
 | **L0 · Static, Provenance & Scope Isolation** | AST zero cross-plugin imports (Lock 1), upstream provenance SHA locks, banned-scope absence, MCP schema lint, zero duplicate source trees. |
-| **L1 · Wire Protocol, Guardrails & Judge Calibration** | Hook stdin/stdout caps (`<=10,000B` `PreToolUse` `deny`), zero-HTTP hot-path latency (`p95`), positive/negative guard minimal pairs, Lock 16 holdout sweep for any `:8090`/LLM filter card. |
+| **L1 · Wire Protocol, Guardrails & Judge Calibration** | Hook stdin/stdout caps (`<=10,000B` `PreToolUse` `deny`), zero-HTTP hot-path latency (`p95`), **adversarial false-positive negative controls** (benign prose, backtick-quoted tokens, `#L<line>` source citations, dead `/tmp/` state rows), and Lock 16 **realistic messy-human holdout sweep** (compound/frustrated multi-sentence prompts + unrelated negation words + slash commands vs explicit negation/questions/quotes) on every `:8090`/LLM card (preferring orthogonal `choice` clauses over overloaded multi-constraint `noul`s). |
 | **L2 · Core Subsystem & CLI/API Completeness** | 100% of exported CLI verbs / MCP tools / DB indexes exercised organically (Lock 6 — zero dead orphans), positive controls returning `>0`. |
-| **L3 · Cross-Layer Integration, Curation & Fault Injection** | Organic end-to-end dataflow, real multi-row backlog drain (`>=24` rows), grounding rejections, `:8090`/downstream outage fallbacks, concurrency locks. (Direct Python hook/runner unit tests live HERE in `L1..L4`, NEVER inside `L5` Bash turns!) |
+| **L3 · Cross-Layer Integration, Curation & Fault Injection** | Organic end-to-end dataflow, **`>=1` chained failure-recovery transition loop** (`succeed -> fail intermediate gate -> recover on next monotonic version -> seal/close`, never isolated single-step tests alone), real multi-row backlog drain (`>=24` rows), grounding rejections, `:8090`/downstream outage fallbacks, concurrency locks, and **zero-host-DB-poison isolation** (`AGY_CT_SANDBOX=1`, per-test `AGY_STATE_DIR`, scrubbed `ANTIGRAVITY_CONVERSATION_ID`, post-suite host DB delta `== 0`). (Direct Python hook/runner unit tests live HERE in `L1..L4`, NEVER inside `L5` Bash turns!) |
 | **L4 · Anti-Regression, Continuity & Scale Stress** | Full-repo & sibling test census + Lock 8 AST `TEST_EROSION_GUARD`, multi-compaction continuity, Lock 11 realistic-scale latency stress (`500`-turn / `15K`-step at `p99 <= 50%` timeout). |
 | **L5 · True Live-Agent Interactive Piloting in `bwrap`** | Multi-card headed `agy` CLI execution inside full-plugin-mirror `bwrap` (Locks 2–5, 7, 13–18): **ZERO** headless hook scripts, **ZERO** puppet prompts, harness-side Lock-5 fault injection, `>=1` sustained multi-turn build, **Lock 17 aged-scale state seed**, **Lock 15 `.md` lint**, **Lock 18 hook-injection stdout lint**, `PARTIAL_PASS` = `exit 1`, `0 B` hook errors, `0` leaked PIDs, `host_invariance_ok == true`. |
 | **L6 · Dual Independent Zero-Trust Audits (`C1` + `C2`)** | Ledger-spawned persistent `C1` (`0` open defects -> `READY`) + fresh zero-context `C2` (`auditor_id != C1`, `scope_ok=true`, `anti_theater_ok=true`, verbatim consumer `.md` + `hook_injections/` audit -> `PHASE_Z_DEPLOY_UNLOCKED`). |
@@ -53,7 +53,7 @@ Every implementation plan, spec, or blueprint MUST pre-declare a concrete **`L0.
 | **Lock 13 — `NO_HEADLESS_HOOK_SCRIPT_IN_BWRAP`** | `mint_ct_jesl_cards.py` (`HEADLESS_HOOK_IMPORT_RE`, zero escape hatch) | Hard-refuses (`EXIT=2`) any `L5` card importing/calling target hook modules inside Bash turns. Direct Python hook calls belong in `L1..L4` pytest. |
 | **Lock 14 — `LIVE_AGENT_INTERACTIVE_PILOT_AND_LOAD_LAW`** | `mint_ct_jesl_cards.py` (1–8 turns/card, universal `PUPPET_PROMPT_RE`, sustained `>=3`-turn check) | Hard-refuses puppet prompts and agent-side fault-proxy arming on ALL `L5` cards; mandates natural operator chat piloting under realistic load. |
 | **Lock 15 — `CONSUMER_ARTIFACT_ARCHIVE_AND_READABILITY_GATE`** | `ct_jesl_workflow.py` (`export_container_consumer_artifacts`) | Archives container `.md` files pre-teardown and hard-fails (`CONSUMER_ARTIFACT_SLOP_FAIL`) on `[row=...|step=...|`, `[CURATION FALLBACK]`, `[EXTRACT |`, `tool call denied`, empty spillover, or stranded `pending > 0`. |
-| **Lock 16 — `JUDGE_CONTEXT_AND_KEEP_RATE_CALIBRATION_GATE`** | `L1/L3` holdout sweep + C1/C2 audit | Any `:8090`/LLM filter card MUST pass macro context (goal + turn + outcome + dedup) and a labeled positive+negative holdout calibration check. |
+| **Lock 16 — `JUDGE_CONTEXT_AND_REALISTIC_HUMAN_CALIBRATION_GATE`** | `L1/L3` holdout sweep + C1/C2 audit | Any `:8090`/LLM filter/intent card MUST pass macro context AND a labeled realistic-human holdout sweep (clean + compound/frustrated multi-sentence + unrelated negation + slash commands vs explicit negation, questions, quoted chat, unrelated tasks) with clear probability margin — never toy 3-word synthetic prompts alone. Prefer orthogonal `choice` questions over sentiment-sensitive multi-constraint `noul`s. |
 | **Lock 17 — `AGED_SCALE_AND_WAKEUP_SEED_LOCK`** *(v3.4)* | `mint_ct_jesl_cards.py` + `ct_jesl_workflow.py` (`_apply_aged_state_seed`) | Stateful/continuity decks MUST include `>=1` card with `aged_state_seed` (`checkpoint_min_kb >= 16` or `history_rows >= 200` or `seed_files >= 1`) seeded from the harness side (input fixtures only; evidence/pass forging remains banned). Eliminates `2 KB` toy-session false greens. |
 | **Lock 18 — `HOOK_INJECTION_STDOUT_ARCHIVE_AND_LINT_LOCK`** *(v3.4)* | `ct_jesl_workflow.py` (`archive_and_lint_hook_injections`) + `stamp-phase-b` | Archives `last-wakeup-full.md` + transcript wakeup & `PreToolUse` `deny` payloads into `<container>_artifacts/hook_injections/` and hard-fails (`HOOK_INJECTION_SLOP_FAIL`) on `Only structure shown`, truncated `- [P:<tag>` pins, raw `[row=...|step=...|` tuples, or `PreToolUse` `deny` `> 10,000` chars. |
 | **Lock 19 — `MECHANICAL_PHASE_Z2_HOTSEAT_RECEIPT_AND_FRESH_PID_LOCK`** *(v3.4)* | `goal_closure_ledger.py` + `testing_lifecycle_ledger.py` + `hotseat_probe_runner.py` | Fixes `check_stale_processes` with `/proc/<pid>/cwd` matching (catching `node main.mjs`) and `require_running=True` (`0` matches = `EXPECTED_PROCESS_NOT_RUNNING`). `stamp-phase-z2` hard-requires HMAC-signed `--hotseat-receipt`, `--deploy-ts`, `artifact.mtime >= deploy_ts`, `error_log_delta == 0`, and clean git (`--allow-non-daemon` explicit for pure hooks/libraries). |
@@ -64,7 +64,7 @@ Every implementation plan, spec, or blueprint MUST pre-declare a concrete **`L0.
 
 ```bash
 # 1. Scaffold standardized testing/ kit once per repo (plugin | mcp | app | library)
-python3 ~/.antigravity-agi/data/tools/agy-container-test/ct_scaffold.py init \
+python3 /home/leviathan/JARVIS_WORKSPACE/Antigravity/tools/agy-container-test/ct_scaffold.py init \
   --project <slug> --repo /path/to/repo --kind <plugin|mcp|app|library> \
   --plugin-name <plugin-slug> --daemon-entrypoint <deployed-entrypoint> --mcp-plugin <plugin-slug>
 
@@ -79,8 +79,8 @@ DEPLOY_TS=$(date +%s)
 ```
 
 ### Direct CLI Anchors
-- **Scaffolder:** `~/.antigravity-agi/data/tools/agy-container-test/ct_scaffold.py`
+- **Scaffolder:** `/home/leviathan/JARVIS_WORKSPACE/Antigravity/tools/agy-container-test/ct_scaffold.py`
 - **Deck Minter (Locks 13, 14, 17):** `~/.gemini/config/skills/authoritative-container-testing-framework/scripts/mint_ct_jesl_cards.py`
 - **Headed `bwrap` Runner (Locks 1–5, 7, 15, 18):** `~/.gemini/config/skills/authoritative-container-testing-framework/scripts/ct_jesl_workflow.py`
-- **Declarative L7 Hot-Seat Runner (Lock 19):** `~/.antigravity-agi/data/tools/agy-container-test/hotseat_probe_runner.py`
-- **Release-Gate & Closure Ledger (Locks 6–10, 19):** `~/.antigravity-agi/data/tools/agy-container-test/testing_lifecycle_ledger.py` & `goal_closure_ledger.py`
+- **Declarative L7 Hot-Seat Runner (Lock 19):** `/home/leviathan/JARVIS_WORKSPACE/Antigravity/tools/agy-container-test/hotseat_probe_runner.py`
+- **Release-Gate & Closure Ledger (Locks 6–10, 19):** `/home/leviathan/JARVIS_WORKSPACE/Antigravity/tools/agy-container-test/testing_lifecycle_ledger.py` & `goal_closure_ledger.py`
