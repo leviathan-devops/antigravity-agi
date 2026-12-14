@@ -28,6 +28,9 @@ SWE_SCRIPTS = Path.home() / ".gemini/config/plugins/antigravity-swe-core/scripts
 sys.path.insert(0, str(SWE_SCRIPTS))
 
 import lasme_systemone_hook_enforcement_kernel as kernel  # noqa: E402
+import acp_client  # noqa: E402
+import exact_model_worker_mcp  # noqa: E402
+import temporal_ticket_fsm  # noqa: E402
 import verify_gate  # noqa: E402
 
 
@@ -168,6 +171,121 @@ class TestSweCoreStopHooks(unittest.TestCase):
             {"turn_code_files": [], "turn_ui_files": [str(tmp_html)], "skip_gr7b": True},
         )
         self.assertTrue(any("GR6_RAW_HTML_VISUAL_LINK" in f for f in fails_bad), fails_bad)
+
+    def test_05_explicit_model_flash_never_hijacked_by_stale_neon_ticket(self) -> None:
+        fsm_db = self.root / "swe_fsm_test.sqlite"
+        tr = self.root / "tr_plutus.jsonl"
+        tr.write_text(
+            json.dumps({"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-xhigh", "content": "working"}) + "\n",
+            encoding="utf-8",
+        )
+        t = temporal_ticket_fsm.mint_ticket_direct(
+            conv_id="sess-plutus-test",
+            issued_at_step=100,
+            issued_epoch=141,
+            verbatim_directive="audit this in neon high",
+            task_signature="audit goal closure and telemetry",
+            target_model="gemini-4-neon-high",
+            target_effort="high",
+            requested_count=1,
+            db_path=fsm_db,
+        )
+        t["state"] = "CLAIMED"
+        temporal_ticket_fsm._update_ticket_row(t, db_path=fsm_db)
+
+        res = temporal_ticket_fsm.match_and_route_subagent(
+            conv_id="sess-plutus-test",
+            transcript_path=tr,
+            role="Code Auditor",
+            prompt="audit goal closure and telemetry",
+            requested_model="flash",
+            db_path=fsm_db,
+        )
+        self.assertEqual(res["action"], "pin_default", res)
+        self.assertEqual(res["code"], "EXPLICIT_FLASH_HONORED", res)
+        self.assertEqual(res["model"], "flash", res)
+
+    def test_06_empty_prompt_and_acp_rpc_error_auto_expire_claimed_ticket(self) -> None:
+        fsm_db = self.root / "swe_fsm_expire.sqlite"
+        t = temporal_ticket_fsm.mint_ticket_direct(
+            conv_id="sess-plutus-test",
+            issued_at_step=101,
+            issued_epoch=141,
+            verbatim_directive="run neon worker",
+            task_signature="run neon worker",
+            target_model="gemini-4-neon-high",
+            target_effort="high",
+            requested_count=1,
+            db_path=fsm_db,
+        )
+        t["state"] = "CLAIMED"
+        temporal_ticket_fsm._update_ticket_row(t, db_path=fsm_db)
+
+        out = exact_model_worker_mcp.exact_model_worker_spawn(
+            ticket_id=t["ticket_id"],
+            role="Auditor",
+            prompt="   ",
+            caller_conv_id="sess-plutus-test",
+            db_path=fsm_db,
+        )
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["code"], "EXACT_MODEL_PROMPT_REQUIRED", out)
+        after = temporal_ticket_fsm.get_ticket(t["ticket_id"], db_path=fsm_db)
+        self.assertIsNotNone(after)
+        self.assertEqual(after["state"], "EXPIRED", after)
+
+        # Also test expire_on_error=True from LAUNCHING (AcpRpcError path)
+        t2 = temporal_ticket_fsm.mint_ticket_direct(
+            conv_id="sess-plutus-test",
+            issued_at_step=102,
+            issued_epoch=141,
+            verbatim_directive="run neon worker 2",
+            task_signature="run neon worker 2",
+            target_model="gemini-4-neon-high",
+            target_effort="high",
+            requested_count=1,
+            db_path=fsm_db,
+        )
+        t2["state"] = "CLAIMED"
+        temporal_ticket_fsm._update_ticket_row(t2, db_path=fsm_db)
+        ok_lock, _ = temporal_ticket_fsm.try_lock_claimed_ticket(t2["ticket_id"], db_path=fsm_db)
+        self.assertTrue(ok_lock)
+        fin = temporal_ticket_fsm.finalize_ticket_launch(
+            t2["ticket_id"],
+            "",
+            spawn_ok=False,
+            expire_on_error=True,
+            error_reason='AcpRpcError: {"code": -32602, "message": "Empty prompt"}',
+            db_path=fsm_db,
+        )
+        self.assertEqual(fin["code"], "TICKET_EXPIRED_ON_ERROR", fin)
+        self.assertEqual(fin["state"], "EXPIRED", fin)
+
+    def test_07_expire_ticket_helper_and_acp_empty_prompt_guard(self) -> None:
+        fsm_db = self.root / "swe_fsm_cli.sqlite"
+        t = temporal_ticket_fsm.mint_ticket_direct(
+            conv_id="sess-plutus-test",
+            issued_at_step=103,
+            issued_epoch=141,
+            verbatim_directive="run neon worker 3",
+            task_signature="run neon worker 3",
+            target_model="gemini-4-neon-high",
+            target_effort="high",
+            requested_count=1,
+            db_path=fsm_db,
+        )
+        t["state"] = "CLAIMED"
+        temporal_ticket_fsm._update_ticket_row(t, db_path=fsm_db)
+        exp = temporal_ticket_fsm.expire_ticket(t["ticket_id"], reason="unit_test_cleanup", db_path=fsm_db)
+        self.assertTrue(exp["ok"])
+        self.assertEqual(exp["state"], "EXPIRED")
+        row = temporal_ticket_fsm.get_ticket(t["ticket_id"], db_path=fsm_db)
+        self.assertTrue(temporal_ticket_fsm.verify_ticket_hmac(row))
+
+        # Local AcpClientSession.prompt empty-string guard (without spawning agy)
+        dummy = object.__new__(acp_client.AcpClientSession)
+        with self.assertRaises(acp_client.AcpRpcError):
+            acp_client.AcpClientSession.prompt(dummy, "   ")
 
 
 if __name__ == "__main__":

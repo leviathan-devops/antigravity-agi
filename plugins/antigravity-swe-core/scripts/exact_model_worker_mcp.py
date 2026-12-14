@@ -202,6 +202,19 @@ def exact_model_worker_spawn(
             "detail": f"Ticket {tid} state is {row['state']!r}, expected 'CLAIMED'",
         }
 
+    cleaned_prompt = str(prompt or "").strip()
+    if not cleaned_prompt:
+        rollback = finalize_ticket_launch(
+            tid, "", spawn_ok=False, expire_on_error=True, error_reason="empty_prompt", db_path=db_path
+        )
+        return {
+            "ok": False,
+            "code": "EXACT_MODEL_PROMPT_REQUIRED",
+            "ticket_id": tid,
+            "rollback": rollback,
+            "detail": "exact_model_worker_spawn requires a non-empty prompt; stale CLAIMED ticket auto-expired.",
+        }
+
     tiers = load_model_tiers()
     target_model = normalize_model_id(row["target_model"])
     target_effort = str(row.get("target_effort") or "high")
@@ -270,7 +283,12 @@ def exact_model_worker_spawn(
             "db_path": str(db_path) if db_path else "",
         }
         try:
-            job_path.write_text(json.dumps(job_payload, ensure_ascii=False), encoding="utf-8")
+            tmp_job = job_path.with_suffix(".job.tmp")
+            with tmp_job.open("w", encoding="utf-8") as fh:
+                fh.write(json.dumps(job_payload, ensure_ascii=False))
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_job, job_path)
             settler_proc = subprocess.Popen(
                 [sys.executable, str(Path(__file__).resolve()), "--settle-async", str(job_path)],
                 cwd=cwd,
@@ -328,10 +346,19 @@ def exact_model_worker_spawn(
     spawn_ok = bool(acp_res["ok"]) and acp_res["returncode"] == 0
 
     if not spawn_ok:
-        rollback = finalize_ticket_launch(tid, child_conv_id, spawn_ok=False, db_path=db_path)
+        err_txt = str(acp_res.get("error") or acp_res.get("stderr") or "")
+        is_acp_err = ("AcpRpcError" in err_txt) or ("ACP_RPC_ERROR" in err_txt) or ("Empty prompt" in err_txt)
+        rollback = finalize_ticket_launch(
+            tid,
+            child_conv_id,
+            spawn_ok=False,
+            expire_on_error=is_acp_err,
+            error_reason=err_txt[:140],
+            db_path=db_path,
+        )
         return {
             "ok": False,
-            "code": "WORKER_NONZERO_EXIT_ROLLBACK",
+            "code": "WORKER_ACP_ERROR_EXPIRED" if is_acp_err else "WORKER_NONZERO_EXIT_ROLLBACK",
             "ticket_id": tid,
             "exit_code": acp_res["returncode"],
             "child_conv_id": child_conv_id,
@@ -581,8 +608,8 @@ def _handle_rpc(msg: dict[str, Any]) -> dict[str, Any] | None:
             if tname == "exact_model_worker_spawn":
                 out = exact_model_worker_spawn(
                     ticket_id=str(targs.get("ticket_id") or ""),
-                    role=str(targs.get("role") or "Worker"),
-                    prompt=str(targs.get("prompt") or ""),
+                    role=str(targs.get("role") or targs.get("Role") or "Worker"),
+                    prompt=str(targs.get("prompt") or targs.get("Prompt") or ""),
                     caller_conv_id=str(targs.get("caller_conv_id") or ""),
                     workspace=str(targs.get("workspace") or ""),
                     task_id=str(targs.get("task_id") or ""),
@@ -650,13 +677,24 @@ def _run_async_settler(job_path_str: str) -> int:
     log_path = Path(str(job.get("log_path") or ""))
     result_path = Path(str(job.get("result_path") or ""))
 
-    acp_res = run_acp_prompt_session(
-        agy_bin=agy_bin,
-        prompt=worker_prompt,
-        cwd=cwd,
-        model_id=target_model,
-        env_overrides={"AGY_DISABLE_HOOKS": "1"},
-        timeout_sec=timeout_sec,
+    acp_res = (
+        {
+            "ok": False,
+            "returncode": 1,
+            "session_id": "",
+            "stdout": "",
+            "stderr": "",
+            "error": "AcpRpcError: ACP_EMPTY_PROMPT_REFUSED: empty worker_prompt in job file",
+        }
+        if not worker_prompt.strip()
+        else run_acp_prompt_session(
+            agy_bin=agy_bin,
+            prompt=worker_prompt,
+            cwd=cwd,
+            model_id=target_model,
+            env_overrides={"AGY_DISABLE_HOOKS": "1"},
+            timeout_sec=timeout_sec,
+        )
     )
     rc = int(acp_res["returncode"])
     spawn_err = str(acp_res["error"] or "")
@@ -679,10 +717,20 @@ def _run_async_settler(job_path_str: str) -> int:
     progress_check = _run_subagent_progress_check(conv_id, task_id, memory_root=str(memory_root or "")) if rc == 0 else None
     model_matches = bool(v_mod) and (normalize_model_id(v_mod) == target_model)
     ok_fin = bool(acp_res["ok"]) and (rc == 0) and model_matches
+    is_acp_err = (not ok_fin) and (
+        ("AcpRpcError" in spawn_err) or ("ACP_RPC_ERROR" in spawn_err) or ("Empty prompt" in spawn_err)
+    )
     settlement: dict[str, Any] = {}
     try:
         if db_path is None or db_path.parent.exists():
-            settlement = finalize_ticket_launch(tid, c_id or f"async-{run_id}", spawn_ok=ok_fin, db_path=db_path)
+            settlement = finalize_ticket_launch(
+                tid,
+                c_id or f"async-{run_id}",
+                spawn_ok=ok_fin,
+                expire_on_error=is_acp_err,
+                error_reason=spawn_err[:140],
+                db_path=db_path,
+            )
     except Exception as exc:
         settlement = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 

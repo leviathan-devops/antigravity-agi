@@ -884,6 +884,21 @@ def match_and_route_subagent(
             ),
         }
 
+    # 1a. Explicit non-inherit flash/Hydrogen request MUST NEVER be hijacked by stale neon/medium tickets
+    # or rejected with `PARENT_MODEL_MISMATCH: Refusing silent inherit`!
+    req_clean = (requested_model or "").strip()
+    req_low = req_clean.lower()
+    if req_clean and req_low != "inherit":
+        req_tier = classify_model_tier(normalize_model_id(req_clean), tiers)
+        if req_low in ("flash", "hydrogen") or req_tier == "flash":
+            return {
+                "action": "pin_default",
+                "model": tiers["flash"]["subagent_enum"] or "flash",
+                "target_model": tiers["flash"]["model"],
+                "target_effort": tiers["flash"]["default_effort"],
+                "code": "EXPLICIT_FLASH_HONORED",
+            }
+
     # 1b. BUG-PARAGON-LONG-SESSION-LIVELOCK: Just-in-time bounded tail catch-up if PreInvocation missed any latest user turn!
     if transcript_path and Path(transcript_path).is_file():
         pending_deltas, _ = extract_new_user_deltas(conv_id, transcript_path, db_path=db_path)
@@ -1173,9 +1188,11 @@ def finalize_ticket_launch(
     child_conv_id: str,
     spawn_ok: bool,
     *,
+    expire_on_error: bool = False,
+    error_reason: str = "",
     db_path: Path | None = None,
 ) -> dict[str, Any]:
-    """JG-17 monotonic settlement with safe CLAIMED -> PENDING rollback on launch failure."""
+    """JG-17 monotonic settlement with safe CLAIMED -> PENDING rollback or auto-EXPIRED on fatal AcpRpcError."""
     row = get_ticket(ticket_id, db_path=db_path)
     if not row:
         return {"ok": False, "code": "TICKET_NOT_FOUND", "state": ""}
@@ -1185,7 +1202,19 @@ def finalize_ticket_launch(
         return {"ok": False, "code": "TICKET_ALREADY_CLOSED", "state": row["state"]}
 
     if not spawn_ok:
-        # JG-17 Rollback: NEVER burn operator's ticket on launch error!
+        if expire_on_error:
+            reason_clean = (error_reason or "spawn_error").strip().replace("\n", " ")[:140]
+            row["state"] = "EXPIRED"
+            row["closed_reason"] = f"spawn_error_auto_expired:{reason_clean}"
+            _update_ticket_row(row, db_path=db_path)
+            return {
+                "ok": True,
+                "code": "TICKET_EXPIRED_ON_ERROR",
+                "state": row["state"],
+                "closed_reason": row["closed_reason"],
+                "remaining_count": int(row["remaining_count"]),
+            }
+        # JG-17 Rollback: NEVER burn operator's ticket on transient launch error!
         row["state"] = "PENDING"
         _update_ticket_row(row, db_path=db_path)
         return {
@@ -1294,4 +1323,40 @@ def gc_stale_tickets_on_compaction(
         "expired_ids": expired,
         "kept_ids": kept,
         "degraded": degraded,
+    }
+
+
+def expire_ticket(
+    ticket_id: str,
+    reason: str = "operator_expired",
+    *,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Sanctioned HMAC-sealed expiry for stale PENDING/CLAIMED/LAUNCHING dispatch tickets."""
+    tid = (ticket_id or "").strip()
+    row = get_ticket(tid, db_path=db_path)
+    if not row:
+        return {"ok": False, "code": "TICKET_NOT_FOUND", "ticket_id": tid}
+    if not verify_ticket_hmac(row):
+        return {"ok": False, "code": "TICKET_TAMPERED", "ticket_id": tid}
+    prev_state = str(row["state"])
+    if prev_state in ("CONSUMED", "EXPIRED", "REVOKED"):
+        return {
+            "ok": True,
+            "code": "TICKET_ALREADY_CLOSED",
+            "ticket_id": tid,
+            "previous_state": prev_state,
+            "state": prev_state,
+            "closed_reason": row.get("closed_reason") or "",
+        }
+    row["state"] = "EXPIRED"
+    row["closed_reason"] = (reason or "operator_expired").strip()[:160]
+    _update_ticket_row(row, db_path=db_path)
+    return {
+        "ok": True,
+        "code": "TICKET_EXPIRED",
+        "ticket_id": tid,
+        "previous_state": prev_state,
+        "state": "EXPIRED",
+        "closed_reason": row["closed_reason"],
     }

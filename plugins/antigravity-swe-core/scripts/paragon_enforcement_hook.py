@@ -700,7 +700,7 @@ def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
         if conv_id:
             if p_eager:
                 return {"decision": "allow", "overwrite": {"caller_conv_id": conv_id}}
-            return {"decision": "allow", "overwrite": {"Arguments": {**p_args, "caller_conv_id": conv_id}}}
+            return {"decision": "allow", "overwrite": {**args, "Arguments": {**p_args, "caller_conv_id": conv_id}}}
         return {"decision": "allow"}
 
     if p_tool == "hydra_primary_session_spawn":
@@ -775,7 +775,7 @@ def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
             if tid:
                 ov["ticket_id"] = tid
             return {"decision": "allow", "overwrite": ov}
-        return {"decision": "allow", "overwrite": {"Arguments": stamped}}
+        return {"decision": "allow", "overwrite": {**args, "Arguments": stamped}}
 
     # (e) Core verify_gate & LASME PreToolUse firewalls
     for guard_fn in (

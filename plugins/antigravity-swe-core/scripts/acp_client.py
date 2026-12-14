@@ -201,11 +201,14 @@ class AcpClientSession:
         return slot["result"] if isinstance(slot["result"], dict) else {}
 
     def prompt(self, text: str, timeout_sec: float = 120.0) -> dict[str, Any]:
+        cleaned = str(text or "")
+        if not cleaned.strip():
+            raise AcpRpcError("ACP_EMPTY_PROMPT_REFUSED: session/prompt requires non-empty text")
         self._collected_text = []
         self._collected_tools = []
         res = self._send_rpc(
             "session/prompt",
-            {"sessionId": self.session_id, "prompt": [{"type": "text", "text": text}]},
+            {"sessionId": self.session_id, "prompt": [{"type": "text", "text": cleaned}]},
             timeout_sec,
         )
         usage = res.get("usage") if isinstance(res.get("usage"), dict) else {}
