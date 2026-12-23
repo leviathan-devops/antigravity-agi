@@ -464,7 +464,7 @@ function formatDeltaContextForPrompt(forkCtx?: ForkContext): string {
 async function executeAcpSpawnLifecycle(input: SpawnInput, actorID: string): Promise<AgentOutcome> {
   const cfg = Config.loadSync()
   const agentName = mapAgentTypeToNativePluginAgent(input.agentType)
-  const modelId = cfg.acpSubagent?.model || String(input.model?.modelID || "gemini-4-hydrogen-high")
+  const modelId = cfg.acpSubagent?.model || String(input.model?.modelID || Config.resolveDynamicLightHigh())
   const timeoutMs = Math.max(10_000, Config.resolveAcpTimeoutSec(cfg) * 1000)
   const retryMax = Math.max(1, cfg.checkpoint?.retryMax ?? 2)
   const parentSessionID = input.parentSessionID ?? input.sessionID

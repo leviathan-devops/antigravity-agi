@@ -129,6 +129,14 @@ def _make_hotseat_manifest(
     }
 
 
+def _resolve_dynamic_light_medium() -> str:
+    res_dir = Path("/home/leviathan/JARVIS_WORKSPACE/Antigravity/tools/agy-model-resolver")
+    if res_dir.is_dir() and str(res_dir) not in sys.path:
+        sys.path.insert(0, str(res_dir))
+    import resolve_model as _rm  # type: ignore
+    return _rm.resolve_model("light", "medium")
+
+
 def _make_plugin_deck_spec(*, project: str, plugin_name: str) -> dict[str, Any]:
     p_slug = plugin_name or project
     return {
@@ -143,7 +151,7 @@ def _make_plugin_deck_spec(*, project: str, plugin_name: str) -> dict[str, Any]:
         "standalone_plugin": True,
         "enable_coverage": True,
         "min_coverage_pct": 55.0,
-        "model_name": "gemini-4-hydrogen-medium",
+        "model_name": _resolve_dynamic_light_medium(),
         "effort": "medium",
         "backend": "bwrap",
         "cards": [

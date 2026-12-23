@@ -72,6 +72,16 @@ export function loadContainerMeta(name) {
   return readJson(join(STATE_ROOT, clean, 'meta.json'));
 }
 
+function resolveDynamicDefaultModel() {
+  const cachedPath = join(process.env.AGY_STATE_DIR || join(process.env.HOME || '', '.gemini', 'config', 'state'), 'agy_resolved_model_tiers.json');
+  const doc = readJson(cachedPath);
+  const fromCache = doc?.tiers?.light?.efforts?.medium || doc?.tiers?.light?.model;
+  if (typeof fromCache === 'string' && fromCache.trim()) return fromCache.trim();
+  const res = spawnSync(join(process.env.HOME || '', '.local', 'bin', 'agy-resolve-model'), ['get', 'light', 'medium'], { encoding: 'utf8', timeout: 10000 });
+  if (res.status === 0 && (res.stdout || '').trim()) return res.stdout.trim();
+  return 'auto';
+}
+
 export function listContainers(conversationId = '') {
   const convId = String(conversationId || '').trim();
   const reg = readJson(SESSION_REGISTRY_PATH) || { sessions: {}, containers: {} };
@@ -92,7 +102,7 @@ export function listContainers(conversationId = '') {
       all.push({
         name: meta.name,
         backend: meta.backend || 'bwrap',
-        model: meta.model || 'gemini-4-hydrogen-medium',
+        model: meta.model || resolveDynamicDefaultModel(),
         effort: meta.effort || 'medium',
         session: meta.session || 'agy-test',
         ownerConversationId: ownerConv || null,

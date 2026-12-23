@@ -594,7 +594,7 @@ def _apply_aged_state_seed(container: str, seed_cfg: dict[str, Any]) -> dict[str
             "",
             "## §3 Directives (this session)",
             "- Exact-form literals pinned verbatim:",
-            "- `--model gemini-4-hydrogen-high`",
+            "- `--model auto` (dynamic latest light-tier high via `agy-resolve-model`)",
             "",
             "## §4 Task tree",
             "(none yet)",
@@ -1020,10 +1020,17 @@ def cmd_run(args: argparse.Namespace) -> None:
     rc, alive_res, _ = run_agy_ct("alive", containerName=container)
     if not (rc == 0 and alive_res.get("tmuxAlive")):
         print(f"[BOOT] Spawning headed bwrap container '{container}' bound to session {args.conversation_id}...", flush=True)
+        _raw_deck_model = str(deck.get("model_name") or "").strip()
+        if not _raw_deck_model or _raw_deck_model.lower() in ("auto", "light", "flash"):
+            _res_dir = Path("/home/leviathan/JARVIS_WORKSPACE/Antigravity/tools/agy-model-resolver")
+            if _res_dir.is_dir() and str(_res_dir) not in sys.path:
+                sys.path.insert(0, str(_res_dir))
+            import resolve_model as _ct_rm  # type: ignore
+            _raw_deck_model = _ct_rm.resolve_model("light", str(deck.get("effort") or "medium"))
         setup_kwargs: dict[str, Any] = {
             "containerName": container,
             "backend": deck.get("backend", "bwrap"),
-            "modelName": deck.get("model_name", "gemini-4-hydrogen-medium"),
+            "modelName": _raw_deck_model,
             "effort": deck.get("effort", "medium"),
             "conversationId": args.conversation_id,
             "mirrorHostState": deck.get("mirror_host_state", True),

@@ -1055,7 +1055,7 @@ export async function runEpochMemoryCli(argv: string[]): Promise<{ exitCode: num
     setPendingStage1Context(stage1SummaryText)
     try {
       const cfg = Config.loadSync()
-      const modelId = cfg.acpSubagent?.model || "gemini-4-hydrogen-high"
+      const modelId = cfg.acpSubagent?.model || Config.resolveDynamicLightHigh()
 
       // Execute REAL unmodified upstream `session/checkpoint.ts::tryStartCheckpointWriter` (`fork: false`)
       // driving real multi-turn ACP subagent + `CheckpointSplitoverPlugin` same-session Turn-2 retry!
@@ -1819,7 +1819,7 @@ export async function runEpochMemoryCli(argv: string[]): Promise<{ exitCode: num
 
     const dreamPromptBytes = Buffer.byteLength(loadVerbatimAgentPrompt("agent/prompt/dream.txt"), "utf-8")
     const trajectoryDbPath = resolveTrajectoryDbPath()
-    const modelId = cfg.acpSubagent?.model || "gemini-4-hydrogen-high"
+    const modelId = cfg.acpSubagent?.model || Config.resolveDynamicLightHigh()
     const timeoutMs = Math.max(15_000, Config.resolveAcpTimeoutSec(cfg) * 1000)
     const dreamSessionId = SessionID.ascending()
     const auditDir = path.join(root, "sessions", convId)
@@ -1990,7 +1990,7 @@ export async function runEpochMemoryCli(argv: string[]): Promise<{ exitCode: num
 
     const distillPromptBytes = Buffer.byteLength(loadVerbatimAgentPrompt("agent/prompt/distill.txt"), "utf-8")
     const trajectoryDbPath = resolveTrajectoryDbPath()
-    const modelId = cfg.acpSubagent?.model || "gemini-4-hydrogen-high"
+    const modelId = cfg.acpSubagent?.model || Config.resolveDynamicLightHigh()
     const timeoutMs = Math.max(15_000, Config.resolveAcpTimeoutSec(cfg) * 1000)
     const distillSessionId = SessionID.ascending()
     const auditDir = path.join(root, "sessions", convId)

@@ -48,7 +48,7 @@ PARAGON_STATE_FILE = Path(
 ).expanduser()
 HOOK_STDOUT_HARD_CAP_BYTES = 14_336  # 16,384B host cap minus 2,048B JSON-escape safety reserve
 
-PINNED_SWARM_HYDROGEN_MODEL = os.environ.get("AGY_SUBAGENT_SWARM_MODEL", "gemini-4-hydrogen-medium")
+PINNED_SWARM_HYDROGEN_MODEL = os.environ.get("AGY_SUBAGENT_SWARM_MODEL", "").strip() or temporal_ticket_fsm.resolve_tier_model_id("light", "medium")
 PINNED_SUBAGENT_TIER = os.environ.get("AGY_SUBAGENT_TIER", "flash")
 
 CADENCE_MIN_TOTAL_TOOLS = int(os.environ.get("AGY_CADENCE_MIN_TOTAL_TOOLS", "16"))
@@ -843,7 +843,7 @@ def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
                     "decision": "deny",
                     "reason": (
                         f"BANNED_LEGACY_MODEL_USE_HYDROGEN: Permanently banned pre-Gemini-4 / lite model '{req_m}'. "
-                        "Use Gemini 4 Hydrogen (`gemini-4-hydrogen-medium`/`high`) instead."
+                        f"Use dynamic latest light-tier (`{PINNED_SWARM_HYDROGEN_MODEL}`) instead."
                     ),
                 }
             if temporal_ticket_fsm.is_heavy_tier_model(req_m):

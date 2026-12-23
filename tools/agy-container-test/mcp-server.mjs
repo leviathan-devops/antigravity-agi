@@ -8,7 +8,7 @@ import { AGY_CT_ACTIONS, executeAction } from "./core.mjs";
 const TOOL_DEF = {
   name: "agy_container_test",
   description:
-    "Antigravity container-testing rig for headed Antigravity CLI (`agy`) crash testing inside NVIDIA OpenShell (`openshell` — Landlock + seccomp + mTLS egress proxy), Linux kernel mount-namespace sandbox (`bwrap`), or Docker (`omp-ct:master`) pinned to `gemini-4-hydrogen-medium`. Zero host `~/.gemini/config` contamination. Enforces 6-section 2000+ char testPlan gate on `setup`, verifies container isolation, drives headed TUI via `send`/`key`/`read`/`screenshot`, inspects container SQLite & transcripts via `inspect-db`, and writes `.agy-ct/container-test-results.json` via `report`.",
+    "Antigravity container-testing rig for headed Antigravity CLI (`agy`) crash testing inside NVIDIA OpenShell (`openshell` — Landlock + seccomp + mTLS egress proxy), Linux kernel mount-namespace sandbox (`bwrap`), or Docker (`omp-ct:master`) pinned to the dynamically resolved latest light-tier medium model via `agy-resolve-model`. Zero host `~/.gemini/config` contamination. Enforces 6-section 2000+ char testPlan gate on `setup`, verifies container isolation, drives headed TUI via `send`/`key`/`read`/`screenshot`, inspects container SQLite & transcripts via `inspect-db`, and writes `.agy-ct/container-test-results.json` via `report`.",
   inputSchema: {
     type: "object",
     properties: {
@@ -16,7 +16,7 @@ const TOOL_DEF = {
       containerName: { type: "string", description: "Unique sandbox container name (default: agy-ct-sandbox)" },
       backend: { type: "string", enum: ["bwrap", "docker", "openshell"], description: "Container backend: openshell (NVIDIA OpenShell Landlock+seccomp+egress policy), bwrap (lightweight mount-namespace), or docker (omp-ct:master)" },
       policyPath: { type: "string", description: "Optional OpenShell YAML policy path (openshell backend only)" },
-      modelName: { type: "string", description: "Antigravity model ID (default: gemini-4-hydrogen-medium)" },
+      modelName: { type: "string", description: "Antigravity model ID (default: dynamically resolved latest light-tier medium via agy-resolve-model)" },
       effort: { type: "string", enum: ["low", "medium", "high", "xhigh"], description: "Reasoning effort (default: medium)" },
       testPlan: { type: "string", description: "6-section 2000+ char crash-test plan (required by setup)" },
       allowSmokeBoot: { type: "boolean", description: "Allow minimal smoke boot check without full 2000-char plan (diagnostic only)" },

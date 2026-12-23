@@ -4,6 +4,7 @@
  * Pins `checkpoint.fork = false`, `dream.auto = true (7d)`, `distill.auto = true (30d)`,
  * and `enableSemanticaV7 = false`.
  */
+import { execFileSync } from "node:child_process"
 import fs from "fs"
 import os from "os"
 import path from "path"
@@ -11,7 +12,38 @@ import { Context, Effect, Layer, ManagedRuntime } from "effect"
 import { ProjectID, type ModelID, type ProviderID } from "./schemas"
 import { resolveEpochMarkdownRoot } from "./global"
 
+function _resolveDynamicLightHighImpl(): string {
+  const sd = (process.env.AGY_STATE_DIR || path.join(os.homedir(), ".gemini", "config", "state"))
+    .trim()
+    .replace(/^~(?=\/|$)/, os.homedir())
+  const cachePath = (process.env.AGY_MODEL_RESOLVER_CACHE || "").trim() || path.join(sd, "agy_resolved_model_tiers.json")
+  if (fs.existsSync(cachePath)) {
+    try {
+      const doc = JSON.parse(fs.readFileSync(cachePath, "utf-8"))
+      const m = doc?.tiers?.light?.efforts?.high || doc?.tiers?.light?.model
+      if (typeof m === "string" && m.trim()) return m.trim()
+    } catch (err) {
+      console.error(`[epochseal-config] dynamic light-tier cache read failed: ${String(err)}`)
+    }
+  }
+  const resolverBin = (process.env.AGY_MODEL_RESOLVER_BIN || "").trim() || path.join(os.homedir(), ".local", "bin", "agy-resolve-model")
+  if (fs.existsSync(resolverBin)) {
+    const out = execFileSync(resolverBin, ["get", "light", "high"], {
+      encoding: "utf-8",
+      timeout: 25_000,
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim()
+    if (out) return out
+  }
+  throw new Error("AGY_MODEL_TIER_UNRESOLVED: run `agy-resolve-model tiers --refresh` (zero hardcoded Gemini codenames permitted)")
+}
+
+export function resolveDynamicLightHigh(): string {
+  return _resolveDynamicLightHighImpl()
+}
+
 export namespace Config {
+  export const resolveDynamicLightHigh = (): string => _resolveDynamicLightHighImpl()
   export interface PushCaps {
     checkpoint?: number
     memory?: number
@@ -102,7 +134,7 @@ export namespace Config {
       dream: { auto: true, interval_days: 7 },
       distill: { auto: true, interval_days: 30 },
       acpSubagent: {
-        model: "gemini-4-hydrogen-high",
+        model: _resolveDynamicLightHighImpl(),
         timeoutSec: defaultTimeoutSec,
         banPrintFlag: true,
       },
@@ -305,7 +337,7 @@ export namespace Provider {
 
   export const defaultModel = (
     providerID: ProviderID = "antigravity" as ProviderID,
-    modelID: ModelID = "gemini-4-hydrogen-high" as ModelID,
+    modelID: ModelID = _resolveDynamicLightHighImpl() as ModelID,
   ): Model => ({
     id: modelID,
     providerID,

@@ -70,11 +70,32 @@ def resolve_epoch_memory_cli() -> Path | None:
     return cli if cli.is_file() else None
 
 
+def _resolve_dynamic_light_family() -> str:
+    state_dir = Path(os.environ.get("AGY_STATE_DIR", "~/.gemini/config/state")).expanduser()
+    cache_p = Path(os.environ.get("AGY_MODEL_RESOLVER_CACHE", str(state_dir / "agy_resolved_model_tiers.json"))).expanduser()
+    if cache_p.is_file():
+        try:
+            doc = json.loads(cache_p.read_text(encoding="utf-8"))
+            light = (doc.get("tiers") or {}).get("light") or {}
+            fam = str(light.get("family") or "").strip()
+            if fam:
+                return fam
+        except Exception as _exc:
+            sys.stderr.write(f"[epochseal_checkpoint_runner] tier cache read failed: {type(_exc).__name__}: {_exc}\n")
+    resolver_bin = os.environ.get("AGY_MODEL_RESOLVER_BIN", str(Path.home() / ".local" / "bin" / "agy-resolve-model"))
+    if Path(resolver_bin).is_file():
+        proc = subprocess.run([resolver_bin, "get", "light", "high"], capture_output=True, text=True, timeout=25)
+        if proc.returncode == 0 and proc.stdout.strip():
+            return re.sub(r"-(?:low|medium|high|xhigh)$", "", proc.stdout.strip())
+    raise RuntimeError("AGY_MODEL_TIER_UNRESOLVED: run `agy-resolve-model tiers --refresh`")
+
+
 def build_aligned_hydrogen_model(base_model: str, effort: str) -> tuple[str, str]:
     eff = (effort or "high").strip().lower()
     if eff not in ("low", "medium", "high", "xhigh"):
         eff = "high"
-    m = (base_model or "gemini-4-hydrogen").strip()
+    raw = (base_model or "").strip()
+    m = _resolve_dynamic_light_family() if (not raw or raw.lower() in ("auto", "light", "flash")) else raw
     if re.search(r"-(?:low|medium|high|xhigh)$", m):
         aligned = re.sub(r"-(?:low|medium|high|xhigh)$", f"-{eff}", m)
     else:
@@ -477,7 +498,7 @@ def run_curation_pass(
             return {"ok": True, "code": "RUNNER_ALREADY_LOCKED", "conv_id": conv_id, "skipped": True}
 
         fetch_cap = 200 if drain_all else max(24, int(cfg.get("curatorBatchMax", 24)))
-        base_model = str(cfg.get("curatorModel") or "gemini-4-hydrogen")
+        base_model = str(cfg.get("curatorModel") or "auto")
         effort = str(cfg.get("curatorEffort") or "high")
         aligned_model, eff = build_aligned_hydrogen_model(base_model, effort)
         dom_slug = bridge.read_domain_anchor_ro(conv_id, proj, worktree)

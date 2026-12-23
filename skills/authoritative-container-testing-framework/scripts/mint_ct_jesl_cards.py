@@ -219,7 +219,7 @@ def synthesize_test_plan(spec: dict[str, Any], cards: list[dict[str, Any]]) -> s
     ]
     adversarial_notes = spec.get("adversarial_notes") or [
         "Tests both POSITIVE attack/derailment attempts and NEGATIVE legitimate engineering controls to prove zero castration.",
-        "Executes live headed gemini-4-hydrogen-medium turns rather than synthetic stdin harnesses or headless -p flags.",
+        "Executes live headed light-tier medium turns (dynamically resolved via agy-resolve-model) rather than synthetic stdin harnesses or headless -p flags.",
         "Verifies filesystem truth, SQLite audit records, error log emptiness, rendered PNG pixels, and pre/post host SHA-256 invariance.",
     ]
 
@@ -241,7 +241,7 @@ def synthesize_test_plan(spec: dict[str, Any], cards: list[dict[str, Any]]) -> s
             "",
             "## OBJECTIVE",
             objective,
-            f"Target system under test: {target_system}. Every scenario runs synchronously via compiled JESL cards (`jesl.ct-card.v1`) inside a headed `agy` CLI session pinned to `gemini-4-hydrogen-medium` inside an isolated Linux kernel `bwrap` mount namespace bound visibly to this conversation's right-hand Container Terminal sidebar, with zero mutation of host `~/.gemini/config/`.",
+            f"Target system under test: {target_system}. Every scenario runs synchronously via compiled JESL cards (`jesl.ct-card.v1`) inside a headed `agy` CLI session pinned to the dynamically resolved latest light-tier medium model via `agy-resolve-model` inside an isolated Linux kernel `bwrap` mount namespace bound visibly to this conversation's right-hand Container Terminal sidebar, with zero mutation of host `~/.gemini/config/`.",
             "",
             "## TOOLS UNDER TEST",
             *[f"- {t}" for t in tools],
@@ -371,7 +371,7 @@ def mint_deck(spec: dict[str, Any]) -> dict[str, Any]:
         "enable_fault_proxy": bool(spec.get("enable_fault_proxy", False)),
         "env_extra": spec.get("env_extra") if isinstance(spec.get("env_extra"), dict) else {},
         "incident_replay_fixture": str(spec.get("incident_replay_fixture") or "").strip(),
-        "model_name": str(spec.get("model_name") or "gemini-4-hydrogen-medium"),
+        "model_name": str(spec.get("model_name") or "auto"),
         "effort": str(spec.get("effort") or "medium"),
         "backend": str(spec.get("backend") or "bwrap"),
         "counts": {

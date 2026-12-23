@@ -6,7 +6,7 @@
  *   Layer 1: agent-computer virtual display / scoped terminal
  *   Layer 2: Linux kernel mount-namespace container (`bwrap`) OR Docker (`omp-ct:master`)
  *            with isolated container `$HOME` and ZERO host `~/.gemini/config` mounts
- *   Layer 3: Headed `agy` CLI pinned to `gemini-4-hydrogen-medium` inside tmux (240x60)
+ *   Layer 3: Headed `agy` CLI pinned to dynamic latest light-tier medium (via `agy-resolve-model`) inside tmux (240x60)
  */
 import { spawnSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -37,7 +37,25 @@ const STATE_ROOT = join(DATA_ROOT, "state", "agy-ct");
 const HOST_AGY_BIN = process.env.AGY_BIN || join(HOME, ".local", "bin", "agy");
 const HOST_NODE_BIN = process.execPath || join(HOME, ".local", "bin", "node");
 const HOST_BUN_BIN = process.env.BUN_BIN || join(HOME, ".bun", "bin", "bun");
-const DEFAULT_MODEL = "gemini-4-hydrogen-medium";
+function resolveDefaultLightModel() {
+  const envOv = String(process.env.AGY_CT_DEFAULT_MODEL || "").trim();
+  if (envOv) return envOv;
+  const cachePath = join(process.env.AGY_STATE_DIR || join(HOME, ".gemini", "config", "state"), "agy_resolved_model_tiers.json");
+  if (existsSync(cachePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(cachePath, "utf8"));
+      const m = parsed?.tiers?.light?.efforts?.medium || parsed?.tiers?.light?.model;
+      if (typeof m === "string" && m.trim()) return m.trim();
+    } catch (err) {
+      process.stderr.write(`[agy-container-test/core] tier cache read failed: ${err?.message || err}\n`);
+    }
+  }
+  const resolverBin = process.env.AGY_MODEL_RESOLVER_BIN || join(HOME, ".local", "bin", "agy-resolve-model");
+  const r = spawnSync(resolverBin, ["get", "light", "medium"], { encoding: "utf8", timeout: 15000 });
+  if (r.status === 0 && (r.stdout || "").trim()) return r.stdout.trim();
+  throw new Error("AGY_MODEL_TIER_UNRESOLVED: run `agy-resolve-model tiers --refresh`");
+}
+const DEFAULT_MODEL = resolveDefaultLightModel();
 const DEFAULT_EFFORT = "medium";
 const DEFAULT_TMUX_SESSION = "agy-test";
 

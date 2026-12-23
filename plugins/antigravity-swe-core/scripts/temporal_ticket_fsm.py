@@ -7,7 +7,7 @@ Replaces legacy Mode-B static workflow tickets with ONE lean, zero-TTL causal st
   3. `NO_TICKET_OBSERVE`: 0 open tickets execute default `flash` firewall cleanly with 0 GPU overhead.
   4. `ticket_ingest_cursor`: O(1) incremental USER_INPUT delta ingest (zero `limit=1` blindness; survives 7-msg bursts + 1800s+ delays).
   5. Future-proof 3-tier model configuration (`flash`, `medium`, `heavy`; default reasoning effort = `high`):
-       - `flash`  -> `gemini-4-hydrogen-high` (subagent_allowed=True, invoke_subagent enum='flash')
+       - `flash`  -> dynamic latest light-tier high via `agy-resolve-model` (subagent_allowed=True, invoke_subagent enum='flash')
        - `medium` -> `gemini-4-neon-high`     (subagent_allowed=True, exact launcher when parent != target)
        - `heavy`  -> `gemini-4-carbon-high`   (subagent_allowed=False -> ALWAYS routes to Hydra Primary Session Spawn!)
   6. Ground-truth parent model check: reads real latest `PLANNER_RESPONSE.model` from `transcript.jsonl`
@@ -24,6 +24,7 @@ import os
 import re
 import secrets
 import sqlite3
+import subprocess
 import time
 import uuid
 from pathlib import Path
@@ -39,14 +40,17 @@ from system_one_judge import (
     systemone_batch,
 )
 
-# Future-proof 3-tier model mapping (swap model names in one config file when new models drop)
+# Dynamic 3-tier model policy skeleton — ZERO hardcoded light-tier codenames.
 DEFAULT_MODEL_TIERS: dict[str, dict[str, Any]] = {
     "flash": {
-        "model": "gemini-4-hydrogen-high",
+        "family": "",
+        "model": "",
         "default_effort": "high",
+        "efforts": {},
         "subagent_allowed": True,
         "subagent_enum": "flash",
-        "aliases": ("flash", "hydrogen", "gemini-4-hydrogen"),
+        "legacy_families": [],
+        "aliases": ("light", "flash"),
     },
     "medium": {
         "model": "gemini-4-neon-high",
@@ -86,6 +90,20 @@ def load_model_tiers() -> dict[str, dict[str, Any]]:
     tiers = json.loads(json.dumps(DEFAULT_MODEL_TIERS))
     cfg_raw = os.environ.get("PARAGON_MODEL_TIERS_FILE", "").strip()
     cfg_path = Path(cfg_raw).expanduser() if cfg_raw else (_resolve_state_dir() / "paragon_model_tiers.json")
+    # Populate light/flash dynamically from live cache or `agy-resolve-model tiers` (zero hardcoded codenames)
+    dyn_raw = os.environ.get("AGY_MODEL_RESOLVER_CACHE", "").strip()
+    dyn_path = Path(dyn_raw).expanduser() if dyn_raw else (_resolve_state_dir() / "agy_resolved_model_tiers.json")
+    host_dyn = Path.home() / ".gemini" / "config" / "state" / "agy_resolved_model_tiers.json"
+    dyn_sources = [dyn_path] + ([host_dyn] if (not dyn_raw and not dyn_path.is_file() and host_dyn.is_file()) else [])
+    for dp in dyn_sources:
+        if dp.is_file():
+            try:
+                ddoc = json.loads(dp.read_text(encoding="utf-8"))
+                lt = (ddoc.get("tiers") or {}).get("light") if isinstance(ddoc, dict) else None
+                if isinstance(lt, dict):
+                    tiers["flash"].update(lt)
+            except Exception as _exc:
+                sys.stderr.write(f"[temporal_ticket_fsm] load_model_tiers(dynamic): {type(_exc).__name__}: {_exc}\n")
     if cfg_path.is_file():
         try:
             override = json.loads(cfg_path.read_text(encoding="utf-8"))
@@ -95,10 +113,35 @@ def load_model_tiers() -> dict[str, dict[str, Any]]:
                         tiers[tier_key].update(override[tier_key])
         except Exception as _exc:
             sys.stderr.write(f"[temporal_ticket_fsm] load_model_tiers: {type(_exc).__name__}: {_exc}\n")
+    if not str(tiers["flash"].get("model") or "").strip():
+        resolver_bin = os.environ.get("AGY_MODEL_RESOLVER_BIN", str(Path.home() / ".local" / "bin" / "agy-resolve-model"))
+        if Path(resolver_bin).is_file():
+            proc = subprocess.run([resolver_bin, "tiers"], capture_output=True, text=True, timeout=25)
+            if proc.returncode == 0 and proc.stdout.strip():
+                ldoc = json.loads(proc.stdout)
+                lt = (ldoc.get("tiers") or {}).get("light") if isinstance(ldoc, dict) else None
+                if isinstance(lt, dict):
+                    tiers["flash"].update(lt)
     # Hard invariant: heavy tier is NEVER allowed to run as a subagent
     tiers["heavy"]["subagent_allowed"] = False
     tiers["heavy"]["route"] = "hydra_primary_session_spawn"
     return tiers
+
+
+def resolve_tier_model_id(tier: str = "light", effort: str = "high") -> str:
+    t_key = "flash" if str(tier or "light").strip().lower() in ("light", "flash") else str(tier).strip().lower()
+    tiers = load_model_tiers()
+    entry = tiers.get(t_key) or tiers["flash"]
+    eff = str(effort or entry.get("default_effort") or "high").strip().lower()
+    eff_map = entry.get("efforts") if isinstance(entry.get("efforts"), dict) else {}
+    if eff in eff_map and str(eff_map[eff]).strip():
+        return str(eff_map[eff]).strip()
+    base = str(entry.get("model") or "").strip()
+    if base and re.search(r"-(?:low|medium|high|xhigh)$", base):
+        return re.sub(r"-(?:low|medium|high|xhigh)$", f"-{eff}", base)
+    if base:
+        return base
+    raise RuntimeError(f"AGY_MODEL_TIER_UNRESOLVED: tier={tier!r} effort={effort!r} unresolved — run `agy-resolve-model tiers --refresh`")
 
 
 def _ticket_hmac_key() -> bytes:
@@ -769,10 +812,12 @@ def ingest_user_deltas(
             model, effort, req_count = parse_model_and_effort_from_directive(delta["text"], tiers=tiers)
             low_delta = (delta["text"] or "").lower()
             norm_delta = re.sub(r"_+", " ", low_delta)
+            _flash_fam = str((tiers.get("flash") or {}).get("family") or "").lower().strip()
             explicit_exact_flash = bool(
-                re.search(r"\bgemini-4-hydrogen-(?:low|medium|high|xhigh)\b", low_delta)
+                (_flash_fam and re.search(rf"\b{re.escape(_flash_fam)}-(?:low|medium|high|xhigh)\b", low_delta))
                 or (
-                    re.search(r"\bhydrogen\b", norm_delta)
+                    _flash_fam
+                    and _flash_fam.split("-")[-1] in norm_delta
                     and effort in ("low", "medium", "xhigh")
                 )
             )
@@ -865,7 +910,7 @@ def match_and_route_subagent(
             "remedy": (
                 f"Permanently banned pre-Gemini-4 / lite model '{requested_model}'. "
                 "NEVER use flash_lite or Gemini 1.x/2.x/3.x models for any reason. "
-                "Use Gemini 4 Hydrogen (Model='flash' or gemini-4-hydrogen-medium/high) instead."
+                f"Use the active light-tier model (Model='flash' or {tiers['flash']['model']}) instead."
             ),
         }
 

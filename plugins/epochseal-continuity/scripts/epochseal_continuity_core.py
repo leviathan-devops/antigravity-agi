@@ -39,7 +39,7 @@ EPOCH_DB = Path(
 
 DEFAULT_EPOCHSEAL_CONFIG: dict[str, Any] = {
     "schema": "epochseal.config.v1",
-    "curatorModel": "gemini-4-hydrogen",
+    "curatorModel": "auto",
     "curatorEffort": "high",
     "curatorTimeoutSec": 120,
     "curatorBatchMax": 24,

@@ -9,7 +9,7 @@ never for subagents, never inside a child reviewer process `AGY_STOP_REVIEWER_CH
       turns straight to ALLOW with 0 bounces; escalates substantive code/UI/hook/metric edits.
     * Stage 1 Fast Mechanical & Metric Sanity Gate (:8090 Paragon Kernel): catches self-grading
       formula/truncation/zero-denominator lies alongside `verify_gate.py`'s Stub/GR-2/GR-5/GR-6/GR-7.
-    * Stage 2 External Adversarial Code & Spec Reviewer (`gemini-4-hydrogen-medium` via isolated
+    * Stage 2 External Adversarial Code & Spec Reviewer (dynamic latest light-tier medium via isolated
       zero-context `agy acp --stdio`, <=22s bounded fail-open): audits ONLY {verbatim operator X,
       git diff / modified files, executed test stdout} for real logic, edge-case, shader, state,
       and spec bugs -> returns PASS or FLAWED(actionable_fixes[]) with `decision: "continue"`.
@@ -40,9 +40,11 @@ import role_gate  # noqa: E402
 import system_one_judge as soj  # noqa: E402
 from host_seams import analyze_transcript, is_subagent_transcript  # noqa: E402
 
+import temporal_ticket_fsm  # noqa: E402
+
 MAX_REVIEW_LOOPS = 3
 STAGE0_SUBSTANTIVE_THRESHOLD = 0.55
-STAGE2_MODEL = os.environ.get("AGY_STOP_REVIEWER_MODEL", "gemini-4-hydrogen-medium")
+STAGE2_MODEL = os.environ.get("AGY_STOP_REVIEWER_MODEL", "").strip() or temporal_ticket_fsm.resolve_tier_model_id("light", "medium")
 STAGE2_TIMEOUT_SEC = float(os.environ.get("AGY_STOP_REVIEWER_TIMEOUT", "22"))
 
 
@@ -401,7 +403,7 @@ def run_stage2_hydrogen_reviewer(
     cwd: str = "",
     timeout_sec: float = STAGE2_TIMEOUT_SEC,
 ) -> tuple[str, list[dict[str, Any]]]:
-    """Stage 2 External Adversarial Code & Spec Reviewer (`gemini-4-hydrogen-high`, zero conversation context).
+    """Stage 2 External Adversarial Code & Spec Reviewer (dynamic latest light-tier model, zero conversation context).
     Retries once with trimmed diff (7500 -> 4500) before emitting visible STAGE2_REVIEW_DEGRADED_FAILOPEN."""
     agy_bin = _resolve_agy_bin()
     if not Path(agy_bin).exists():
@@ -743,7 +745,7 @@ def evaluate_stop_cascade(
     if not conv_id or not tpath or is_subagent_transcript(tpath):
         return {"decision": "allow"}
 
-    # CAT-A-05: Stage-2 adversarial review is ENABLED by default (fast bounded gemini-4-hydrogen-medium);
+    # CAT-A-05: Stage-2 adversarial review is ENABLED by default (fast bounded dynamic light-tier medium);
     # explicit disable only via AGY_DISABLE_STAGE2_REVIEW=1 or AGY_ENABLE_STAGE2_REVIEW=0.
     if os.environ.get("AGY_DISABLE_STAGE2_REVIEW") == "1" or os.environ.get("AGY_ENABLE_STAGE2_REVIEW") == "0":
         enable_stage2 = False
